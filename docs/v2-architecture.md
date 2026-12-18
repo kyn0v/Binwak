@@ -24,6 +24,7 @@
 | `local \| cloud` 双模式图片存储切换 | 删除 `users.image_storage` 与设置项 | 统一「离线本地拍摄缓存 → Outbox 自动上传云端」 |
 | 剪贴板分享码（`shareCode.ts`） | 删除编解码与粘贴导入 | 统一为微信点对点分享卡片（`onShareAppMessage`）+ 拍立得导出（可开关的极简小程序码） |
 | 冗余字段与死文件 | 删除 `boards.is_active`、`boards.published_template_id`，以及 `TabBar.vue`、`PublishTemplatePanel.vue`、`handDrawnStyle.ts` | 当前选中 Board 由客户端会话态记住；模板关系仅保留单向溯源 `source_template_id` |
+| HTTP 管理后台接口（`/api/admin`） | Wave 4 移除 `/api/admin` 路由、管理员 JWT/密码配置及 Nginx admin 特殊转发 | 极简本机服务端 CLI（`stats` / `hide-template` / `delete-user`），底层复用 `deleteUserCascade` 领域服务（兼顾未来 App Store 用户自助注销账号合规） |
 
 ---
 
@@ -178,8 +179,8 @@ client/src/
 - **范围**：拆解首页与卡片大组件；实现格子短笔记与地点名打卡弹层、「🎲 灵感词 / 随机填满」预设词包选择器、格子配图上传、点对点分享卡片（`unlisted` 模板直达创建）、拍立得导出（支持切换极简小程序码）；彻底删除 `shareCode.ts`、词库管理页、双存储模式设置及死文件（`TabBar.vue`、`PublishTemplatePanel.vue`、`handDrawnStyle.ts`）。
 - **门禁**：`ENABLE_PLAZA=false` 时无广场入口与失效按钮；`ENABLE_PLAZA=true` 时可无报错展示公开模板；`client` 构建（`mp-weixin`）与单测全绿，代码检索确认无残留死代码引用。
 
-### Wave 4：端到端验证与微信开发者工具实测
-- **范围**：执行生产结构备份库迁移预演；更新并运行 `client` 的 `uni-automator` E2E 套件（`npm --prefix client run test:e2e:mp`）；在微信开发者工具中完成核心闭环可视化 QA 与截图留档。
+### Wave 4：端到端验证、管理端收口与微信开发者工具实测
+- **范围**：执行生产结构备份库迁移预演；落实已确认的 Admin 决策——移除 HTTP `/api/admin` 路由、管理员 JWT/密码配置及 Nginx admin 特殊配置，替换为极简本机服务端 CLI（`stats` / `hide-template` / `delete-user`），并沉淀可复用的 `deleteUserCascade` 领域服务（供 CLI 与未来 App Store 用户自助注销账号合规共用）；更新并运行 `client` 的 `uni-automator` E2E 套件（`npm --prefix client run test:e2e:mp`）；在微信开发者工具中完成核心闭环可视化 QA 与截图留档。
 - **门禁**：
   1. `server` 与 `client` 全量单元测试通过。
   2. E2E 全链路绿灯：创建卡片 → 灵感词填满 → 离线拍照+笔记+地点打卡 → 恢复联网 Outbox 落库 → 达成 Bingo → 导出拍立得 → 点对点分享卡片导入 → 取消打卡验证服务端照片已清理。
