@@ -1,8 +1,8 @@
 import { expect, it } from 'vitest'
 import express from 'express'
-import request from 'supertest'
 import { asyncRoute, drainAsyncRoutes } from '../src/middleware/asyncRoute'
 import { errorHandler } from '../src/middleware/errorHandler'
+import { withBoundTestServer } from './helpers'
 
 function gate() {
   let resolve = () => {}
@@ -24,24 +24,26 @@ it('draining waits for every handler even when their responses have already ende
     await second.promise
     completed.push('second')
   }))
-  await Promise.all([request(app).get('/first').expect(200), request(app).get('/second').expect(200)])
-  let drained = false
-  const draining = drainAsyncRoutes().then(() => { drained = true })
-  try {
-    await new Promise<void>(resolve => setImmediate(resolve))
-    expect(drained).toBe(false)
-    first.resolve()
-    await new Promise<void>(resolve => setImmediate(resolve))
-    expect(completed).toEqual(['first'])
-    expect(drained).toBe(false)
-    second.resolve()
-    await draining
-    expect(completed).toEqual(['first', 'second'])
-    expect(drained).toBe(true)
-  } finally {
-    first.resolve(); second.resolve()
-    await draining
-  }
+  await withBoundTestServer(app, async (req) => {
+    await Promise.all([req.get('/first').expect(200), req.get('/second').expect(200)])
+    let drained = false
+    const draining = drainAsyncRoutes().then(() => { drained = true })
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(drained).toBe(false)
+      first.resolve()
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(completed).toEqual(['first'])
+      expect(drained).toBe(false)
+      second.resolve()
+      await draining
+      expect(completed).toEqual(['first', 'second'])
+      expect(drained).toBe(true)
+    } finally {
+      first.resolve(); second.resolve()
+      await draining
+    }
+  })
 })
 
 it('forwards rejected handlers to Express error handling and releases their pending work', async () => {
@@ -51,7 +53,9 @@ it('forwards rejected handlers to Express error handling and releases their pend
     throw new Error('test handler failed')
   }))
   app.use(errorHandler)
-  const response = await request(app).get('/failing').expect(500)
-  expect(response.body.success).toBe(false)
-  await drainAsyncRoutes()
+  await withBoundTestServer(app, async (req) => {
+    const response = await req.get('/failing').expect(500)
+    expect(response.body.success).toBe(false)
+    await drainAsyncRoutes()
+  })
 })

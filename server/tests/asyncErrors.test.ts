@@ -1,7 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import express from 'express'
 import multer from 'multer'
-import request from 'supertest'
 import { createApp } from '../src/app'
 import { config } from '../src/config'
 import { errorHandler } from '../src/middleware/errorHandler'
@@ -9,7 +8,13 @@ import { traceIdMiddleware } from '../src/middleware/traceId'
 import { logger } from '../src/services/logger'
 import { getAccessToken, resetTokenCache } from '../src/services/moderation'
 import { code2Session } from '../src/services/wechat'
-import { authHeader, createTestUser } from './helpers'
+import {
+  authHeader,
+  createBoundTestServer,
+  createTestUser,
+  withBoundTestServer,
+  type BoundTestServer,
+} from './helpers'
 
 // Regression test for outbound-failure handling. The POST /api/feedback handler
 // performs an outbound GitHub `fetch` to create an issue. When that fetch
@@ -23,8 +28,17 @@ const fetchMock = vi.fn()
 vi.stubGlobal('fetch', fetchMock)
 
 const app = createApp()
+let boundServer: BoundTestServer
 const originalGitHubToken = config.github.token
 const originalGitHubRepo = config.github.repo
+
+beforeAll(async () => {
+  boundServer = await createBoundTestServer(app)
+})
+
+afterAll(async () => {
+  await boundServer?.close()
+})
 
 function mockModerationPass() {
   fetchMock
@@ -56,7 +70,7 @@ describe('async error forwarding', () => {
     // and responds with a 502 instead of hanging or leaking a stack trace.
     fetchMock.mockRejectedValueOnce(new Error('network down'))
 
-    const res = await request(app)
+    const res = await boundServer.request()
       .post('/api/feedback')
       .set('Authorization', authHeader(token))
       .send({ type: 'bug', title: '标题', content: '内容内容' })
@@ -106,44 +120,50 @@ describe('errorHandler status classification', () => {
   it('maps MulterError LIMIT_FILE_SIZE to 413 and other MulterError to 400', async () => {
     const testApp = buildErrorApp()
 
-    const tooLarge = await request(testApp).get('/multer-size')
-    expect(tooLarge.status).toBe(413)
-    expect(tooLarge.body.success).toBe(false)
-    expect(tooLarge.body.traceId).toBeTruthy()
+    await withBoundTestServer(testApp, async (req) => {
+      const tooLarge = await req.get('/multer-size')
+      expect(tooLarge.status).toBe(413)
+      expect(tooLarge.body.success).toBe(false)
+      expect(tooLarge.body.traceId).toBeTruthy()
 
-    const unexpected = await request(testApp).get('/multer-other')
-    expect(unexpected.status).toBe(400)
-    expect(unexpected.body.success).toBe(false)
-    expect(unexpected.body.traceId).toBeTruthy()
+      const unexpected = await req.get('/multer-other')
+      expect(unexpected.status).toBe(400)
+      expect(unexpected.body.success).toBe(false)
+      expect(unexpected.body.traceId).toBeTruthy()
+    })
   })
 
   it('returns 400 for malformed JSON request bodies', async () => {
     const testApp = buildErrorApp()
-    const res = await request(testApp)
-      .post('/json')
-      .set('Content-Type', 'application/json')
-      .send('{"broken":')
+    await withBoundTestServer(testApp, async (req) => {
+      const res = await req
+        .post('/json')
+        .set('Content-Type', 'application/json')
+        .send('{"broken":')
 
-    expect(res.status).toBe(400)
-    expect(res.body.success).toBe(false)
-    expect(res.body.traceId).toBeTruthy()
+      expect(res.status).toBe(400)
+      expect(res.body.success).toBe(false)
+      expect(res.body.traceId).toBeTruthy()
+    })
   })
 
   it('returns explicit 4xx status and message for file-filter and client errors', async () => {
     const testApp = buildErrorApp()
 
-    const filterRes = await request(testApp).get('/filter-reject')
-    expect(filterRes.status).toBe(400)
-    expect(filterRes.body).toMatchObject({
-      success: false,
-      error: '只支持 JPG/PNG/WebP/GIF 格式',
-    })
+    await withBoundTestServer(testApp, async (req) => {
+      const filterRes = await req.get('/filter-reject')
+      expect(filterRes.status).toBe(400)
+      expect(filterRes.body).toMatchObject({
+        success: false,
+        error: '只支持 JPG/PNG/WebP/GIF 格式',
+      })
 
-    const mediaRes = await request(testApp).get('/client-415')
-    expect(mediaRes.status).toBe(415)
-    expect(mediaRes.body).toMatchObject({
-      success: false,
-      error: '不支持的媒体类型',
+      const mediaRes = await req.get('/client-415')
+      expect(mediaRes.status).toBe(415)
+      expect(mediaRes.body).toMatchObject({
+        success: false,
+        error: '不支持的媒体类型',
+      })
     })
   })
 
@@ -152,15 +172,17 @@ describe('errorHandler status classification', () => {
     const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => {})
 
     process.env.NODE_ENV = 'production'
-    const prodRes = await request(testApp).get('/boom')
-    expect(prodRes.status).toBe(500)
-    expect(prodRes.body.success).toBe(false)
-    expect(prodRes.body.error).toBe('服务器内部错误')
-    expect(prodRes.body.traceId).toBeTruthy()
-    expect(errorSpy).toHaveBeenCalledWith(
-      'sensitive internal db failure',
-      expect.objectContaining({ traceId: prodRes.body.traceId, stack: undefined }),
-    )
+    await withBoundTestServer(testApp, async (req) => {
+      const prodRes = await req.get('/boom')
+      expect(prodRes.status).toBe(500)
+      expect(prodRes.body.success).toBe(false)
+      expect(prodRes.body.error).toBe('服务器内部错误')
+      expect(prodRes.body.traceId).toBeTruthy()
+      expect(errorSpy).toHaveBeenCalledWith(
+        'sensitive internal db failure',
+        expect.objectContaining({ traceId: prodRes.body.traceId, stack: undefined }),
+      )
+    })
   })
 })
 

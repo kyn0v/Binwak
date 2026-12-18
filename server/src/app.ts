@@ -7,16 +7,12 @@ import { config } from './config'
 import { getDb } from './db/database'
 import { errorHandler } from './middleware/errorHandler'
 import { traceIdMiddleware } from './middleware/traceId'
-import { requireLoopbackInProduction } from './middleware/adminAuth'
 import authRoutes from './routes/auth'
 import boardRoutes from './routes/boards'
-import wordBankRoutes from './routes/wordbank'
 import uploadRoutes from './routes/upload'
-import illustrationRoutes from './routes/illustrations'
 import templateRoutes from './routes/templates'
 import moderationRoutes from './routes/moderation'
 import feedbackRoutes from './routes/feedback'
-import adminRoutes from './routes/admin'
 
 export function createApp() {
   const app = express()
@@ -96,13 +92,6 @@ export function createApp() {
       legacyHeaders: false,
       message: { success: false, error: '登录请求过于频繁，请稍后再试' },
     })
-    const adminLoginLimiter = rateLimit({
-      windowMs: 15 * 60 * 1000,
-      max: 5,
-      standardHeaders: true,
-      legacyHeaders: false,
-      message: { success: false, error: '管理员登录请求过于频繁，请 15 分钟后再试' },
-    })
     const uploadLimiter = rateLimit({
       windowMs: 60 * 60 * 1000,
       max: 60,
@@ -126,9 +115,7 @@ export function createApp() {
     })
     app.use('/api/auth/login', loginLimiter)
     app.use('/api/auth/refresh', loginLimiter)
-    app.use('/api/admin/login', adminLoginLimiter)
     app.use('/api/upload', uploadLimiter)
-    app.post('/api/illustrations', uploadLimiter)
     app.post('/api/feedback', feedbackLimiter)
     app.use('/api/moderation', moderationLimiter)
   }
@@ -136,13 +123,10 @@ export function createApp() {
   // ---------- Routes ----------
   app.use('/api/auth', authRoutes)
   app.use('/api/boards', boardRoutes)
-  app.use('/api/wordbank', wordBankRoutes)
   app.use('/api/upload', uploadRoutes)
-  app.use('/api/illustrations', illustrationRoutes)
   app.use('/api/templates', templateRoutes)
   app.use('/api/moderation', moderationRoutes)
   app.use('/api/feedback', feedbackRoutes)
-  app.use('/api/admin', requireLoopbackInProduction, adminRoutes)
 
   // Health check
   app.get('/api/health', (_req, res) => {

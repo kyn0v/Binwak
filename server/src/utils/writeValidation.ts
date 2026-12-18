@@ -76,23 +76,3 @@ export function parseTemplateCreate(input: unknown): ParseResult<TemplateWrite> 
   if (!cells.ok) return cells
   return { ok: true, value: { ...fields.value, title: fields.value.title, gridSize, cells: cells.value } }
 }
-
-export function parseTemplateUpdate(input: unknown, gridSize: number): ParseResult<TemplateFields & { cells?: TemplateWrite['cells'] }> {
-  if (!isObject(input)) return { ok: false, error: '请求必须为对象' }
-  const fields = parseTemplateFields(input)
-  if (!fields.ok) return fields
-  if (input.cells === undefined) return fields
-  const cells = parseCells(input.cells, { gridSize, complete: true })
-  if (!cells.ok) return cells
-  return { ok: true, value: { ...fields.value, cells: cells.value } }
-}
-
-export function parseGeneratedTemplate(input: unknown): ParseResult<TemplateWrite> {
-  if (!isObject(input)) return { ok: false, error: '请求必须为对象' }
-  if (!Array.isArray(input.words) || input.words.length !== 25) return { ok: false, error: '必须选择 25 个词语' }
-  return parseTemplateCreate({
-    ...input,
-    gridSize: 5,
-    cells: input.words.map((title, position) => ({ position, title })),
-  })
-}

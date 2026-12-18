@@ -1,11 +1,15 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import request from 'supertest'
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest'
 import { createApp } from '../src/app'
 import { config } from '../src/config'
 import { checkImage, checkImageSync } from '../src/services/moderation'
-import { createTestUser, authHeader } from './helpers'
+import {
+  createTestUser,
+  authHeader,
+  createBoundTestServer,
+  type BoundTestServer,
+} from './helpers'
 
 vi.mock('../src/services/moderation', () => ({
   checkImageSync: vi.fn().mockResolvedValue({ pass: true, suggest: 'pass', label: 100 }),
@@ -13,6 +17,16 @@ vi.mock('../src/services/moderation', () => ({
 }))
 
 const app = createApp()
+let boundServer: BoundTestServer
+const api = () => boundServer.request()
+
+beforeAll(async () => {
+  boundServer = await createBoundTestServer(app)
+})
+
+afterAll(async () => {
+  await boundServer?.close()
+})
 
 function gate() {
   let resolve = () => {}
@@ -58,9 +72,8 @@ const TINY_JPEG = Buffer.from(
 )
 
 describe('Upload API', () => {
-
   it('rejects request without auth', async () => {
-    const res = await request(app)
+    const res = await api()
       .post('/api/upload')
       .attach('image', TINY_JPEG, 'test-image.jpg')
 
@@ -69,7 +82,7 @@ describe('Upload API', () => {
 
   it('uploads an image file', async () => {
     const { token } = createTestUser()
-    const res = await request(app)
+    const res = await api()
       .post('/api/upload')
       .set('Authorization', authHeader(token))
       .attach('image', TINY_JPEG, 'test-image.jpg')
@@ -79,21 +92,20 @@ describe('Upload API', () => {
     expect(res.body.data.fileName).toMatch(/^photos\/u\d+\/[0-9a-f]{32}\.jpg$/)
     expect(res.body.data.url).toMatch(/^\/uploads\//)
     expect(res.body.data.url).toBe(`/uploads/${res.body.data.fileName}`)
-
   })
 
   it('uploads image and auto-completes cell when boardId + position given', async () => {
     const { token } = createTestUser()
 
     // Create a board first
-    const board = await request(app)
+    const board = await api()
       .post('/api/boards')
       .set('Authorization', authHeader(token))
       .send({ gridSize: 3 })
 
     const boardId = board.body.data.id
 
-    const res = await request(app)
+    const res = await api()
       .post('/api/upload')
       .set('Authorization', authHeader(token))
       .field('boardId', String(boardId))
@@ -103,7 +115,7 @@ describe('Upload API', () => {
     expect(res.status).toBe(200)
 
     // Verify cell is completed
-    const detail = await request(app)
+    const detail = await api()
       .get(`/api/boards/${boardId}`)
       .set('Authorization', authHeader(token))
 
@@ -111,12 +123,11 @@ describe('Upload API', () => {
     expect(cell.completed).toBe(true)
     expect(cell.imageName).toBe(res.body.data.fileName)
     expect(cell.imageUrl).toBe(res.body.data.url)
-
   })
 
   it('returns 400 when no file is attached', async () => {
     const { token } = createTestUser()
-    const res = await request(app)
+    const res = await api()
       .post('/api/upload')
       .set('Authorization', authHeader(token))
 
@@ -129,7 +140,7 @@ describe('Upload API', () => {
       const { token } = createTestUser()
       const beforeFiles = await listFilesRecursive(config.uploadDir)
 
-      const res = await request(app)
+      const res = await api()
         .post('/api/upload')
         .set('Authorization', authHeader(token))
         .field('boardId', '999999')
@@ -144,13 +155,13 @@ describe('Upload API', () => {
 
     it('rejects out-of-range position before moderation and leaves no temp or stored files', async () => {
       const { token } = createTestUser()
-      const board = await request(app)
+      const board = await api()
         .post('/api/boards')
         .set('Authorization', authHeader(token))
         .send({ gridSize: 3 })
       const beforeFiles = await listFilesRecursive(config.uploadDir)
 
-      const res = await request(app)
+      const res = await api()
         .post('/api/upload')
         .set('Authorization', authHeader(token))
         .field('boardId', String(board.body.data.id))
@@ -167,7 +178,7 @@ describe('Upload API', () => {
       const { token } = createTestUser()
       const beforeFiles = await listFilesRecursive(config.uploadDir)
 
-      const res = await request(app)
+      const res = await api()
         .post('/api/upload')
         .set('Authorization', authHeader(token))
         .field('boardId', '1')
@@ -184,7 +195,7 @@ describe('Upload API', () => {
       async (change) => {
         const { token } = createTestUser()
         const auth = authHeader(token)
-        const created = await request(app)
+        const created = await api()
           .post('/api/boards')
           .set('Authorization', auth)
           .send({ gridSize: 4 })
@@ -200,7 +211,7 @@ describe('Upload API', () => {
           return { pass: true, suggest: 'pass', label: 100 }
         })
 
-        const uploading = request(app)
+        const uploading = api()
           .post('/api/upload')
           .set('Authorization', auth)
           .field('boardId', String(boardId))
@@ -211,18 +222,18 @@ describe('Upload API', () => {
         await entered.promise
         try {
           if (change === 'shrink') {
-            await request(app)
+            await api()
               .put(`/api/boards/${boardId}`)
               .set('Authorization', auth)
               .send({ gridSize: 3 })
               .expect(200)
           } else {
-            await request(app)
+            await api()
               .post('/api/boards')
               .set('Authorization', auth)
               .send({})
               .expect(201)
-            await request(app)
+            await api()
               .delete(`/api/boards/${boardId}`)
               .set('Authorization', auth)
               .expect(200)
@@ -246,7 +257,7 @@ describe('Upload API', () => {
     it('uploads UGC cell artwork with moderation and returns illustrationPath + illustrationUrl', async () => {
       const { token, userId, openid } = createTestUser()
 
-      const res = await request(app)
+      const res = await api()
         .post('/api/upload/illustration')
         .set('Authorization', authHeader(token))
         .attach('image', TINY_JPEG, 'art.jpg')
@@ -260,7 +271,7 @@ describe('Upload API', () => {
       expect(checkImageSync).toHaveBeenCalledTimes(1)
       expect(checkImage).toHaveBeenCalledWith(openid, res.body.data.illustrationUrl, 4)
 
-      const served = await request(app).get(res.body.data.illustrationUrl)
+      const served = await api().get(res.body.data.illustrationUrl)
       expect(served.status).toBe(200)
     })
 
@@ -269,7 +280,7 @@ describe('Upload API', () => {
       const beforeFiles = await listFilesRecursive(config.uploadDir)
       vi.mocked(checkImageSync).mockResolvedValueOnce({ pass: false, suggest: 'risky', label: 87014 })
 
-      const res = await request(app)
+      const res = await api()
         .post('/api/upload/illustration')
         .set('Authorization', authHeader(token))
         .attach('image', TINY_JPEG, 'blocked.jpg')
@@ -284,7 +295,7 @@ describe('Upload API', () => {
     it('returns 400 when no file is attached', async () => {
       const { token } = createTestUser()
 
-      const res = await request(app)
+      const res = await api()
         .post('/api/upload/illustration')
         .set('Authorization', authHeader(token))
 
@@ -294,52 +305,10 @@ describe('Upload API', () => {
     })
   })
 
-  describe('Illustrations validation guards', () => {
-    it('rejects POST /api/illustrations/match with more than 100 words', async () => {
-      const { token } = createTestUser()
-      const words = Array.from({ length: 101 }, (_, i) => `词${i}`)
-
-      const res = await request(app)
-        .post('/api/illustrations/match')
-        .set('Authorization', authHeader(token))
-        .send({ words })
-
-      expect(res.status).toBe(400)
-      expect(res.body.success).toBe(false)
-    })
-
-    it('allows POST /api/illustrations/match with exactly 100 words', async () => {
-      const { token } = createTestUser()
-      const words = Array.from({ length: 100 }, (_, i) => `词${i}`)
-
-      const res = await request(app)
-        .post('/api/illustrations/match')
-        .set('Authorization', authHeader(token))
-        .send({ words })
-
-      expect(res.status).toBe(200)
-      expect(res.body.success).toBe(true)
-    })
-
-    it('cleans up multer temp file when POST /api/illustrations fails missing word validation', async () => {
-      const { token } = createTestUser()
-      const beforeFiles = await listFilesRecursive(config.uploadDir)
-
-      const res = await request(app)
-        .post('/api/illustrations')
-        .set('Authorization', authHeader(token))
-        .attach('image', TINY_JPEG, 'no-word.jpg')
-
-      expect(res.status).toBe(400)
-      expect(res.body.success).toBe(false)
-      expect(await listFilesRecursive(config.uploadDir)).toEqual(beforeFiles)
-    })
-  })
-
   describe('GET /api/upload/presigned', () => {
     it('rejects path traversal in key', async () => {
       const { token } = createTestUser()
-      const res = await request(app)
+      const res = await api()
         .get('/api/upload/presigned?key=../../etc/passwd')
         .set('Authorization', authHeader(token))
       expect(res.status).toBe(400)
@@ -348,7 +317,7 @@ describe('Upload API', () => {
 
     it('rejects absolute path key', async () => {
       const { token } = createTestUser()
-      const res = await request(app)
+      const res = await api()
         .get('/api/upload/presigned?key=/etc/passwd')
         .set('Authorization', authHeader(token))
       expect(res.status).toBe(400)
@@ -357,7 +326,7 @@ describe('Upload API', () => {
     it('rejects access to another user namespace', async () => {
       const { token, userId } = createTestUser()
       const otherUserId = userId + 999
-      const res = await request(app)
+      const res = await api()
         .get(`/api/upload/presigned?key=photos/u${otherUserId}/abc.jpg`)
         .set('Authorization', authHeader(token))
       expect(res.status).toBe(403)
@@ -365,7 +334,7 @@ describe('Upload API', () => {
 
     it('allows access to own namespace', async () => {
       const { token, userId } = createTestUser()
-      const res = await request(app)
+      const res = await api()
         .get(`/api/upload/presigned?key=photos/u${userId}/abc.jpg`)
         .set('Authorization', authHeader(token))
       expect(res.status).toBe(200)
@@ -375,7 +344,7 @@ describe('Upload API', () => {
 
     it('rejects missing key', async () => {
       const { token } = createTestUser()
-      const res = await request(app)
+      const res = await api()
         .get('/api/upload/presigned')
         .set('Authorization', authHeader(token))
       expect(res.status).toBe(400)

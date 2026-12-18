@@ -10,7 +10,9 @@
  * offline test runtime, so we mock it (see mockPlazaTemplates) to render real
  * cards — without data the occlusion regression below cannot be exercised.
  */
+import { ENABLE_PLAZA } from '../../src/config/features'
 import {
+  TAB_INDEX,
   gotoMain,
   mockPlazaTemplates,
   restorePlazaTemplates,
@@ -18,7 +20,7 @@ import {
   switchTab,
 } from './helpers'
 
-describe('plaza layout', () => {
+;(ENABLE_PLAZA ? describe : describe.skip)('plaza layout', () => {
   let page: any
 
   beforeAll(async () => {
@@ -27,7 +29,10 @@ describe('plaza layout', () => {
     // Mock AFTER login (gotoMain) but BEFORE the plaza tab mounts, so its
     // onMounted fetchTemplates() resolves against the fixture.
     await mockPlazaTemplates()
-    await switchTab(page, 1) // 广场
+    if (TAB_INDEX.plaza === undefined) {
+      throw new Error('TAB_INDEX.plaza is undefined while ENABLE_PLAZA is enabled')
+    }
+    await switchTab(page, TAB_INDEX.plaza) // 广场
     await page.waitFor(1500)
   }, 120000)
 

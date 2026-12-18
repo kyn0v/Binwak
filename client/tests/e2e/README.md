@@ -5,18 +5,22 @@ mp-weixin 走微信开发者工具，h5 走无头浏览器。`program` / `uni` �
 
 ## 目录
 
-- `helpers.ts` — 共享步骤（注入 fixture、进主页、切 tab、mock ActionSheet、截图）
-- `home.e2e.ts` — 主壳冒烟（落主页、3 tab、标题、切 tab）
-- `interactions.e2e.ts` — 交互（设置菜单、卡片切换下拉、模式切换、完成格子触发 Bingo 弹窗）
-- `visual.e2e.ts` — 三个 tab 的视觉回归
+- `helpers.ts` — 共享步骤（`TAB_INDEX`、注入 V2 cache fixture、进主页、切 tab、截图）
+- `home.e2e.ts` — 主壳冒烟（落主页、V2 2-tab / 可选 3-tab、卡片标题、N×N 网格、切「我的」tab）
+- `interactions.e2e.ts` — 交互（格子打卡弹层、编辑模式与格子直编/灵感词、拍立得导出与角落印记开关、完成格子触发 Bingo 弹窗）
+- `plaza.e2e.ts` — 广场布局回归（受 `ENABLE_PLAZA` 控制：V2 默认跳过，开启广场后自动启用）
+- `visual.e2e.ts` — 主 tab 视觉回归（`tab-plaza` 受 `ENABLE_PLAZA` 控制）
 - `*.e2e.ts` — 测试用例（jest 语法）
 
-### 驱动原生交互的技巧
+### V2 特性与驱动交互要点
 
-- 完成格子走 `uni.showActionSheet`（原生弹窗，automator 不便点击）。用
-  `mockActionSheet(tapIndex)` 把它 mock 成直接返回指定选项，结束后 `restoreActionSheet()`。
-- Bingo 触发：用 `seedBingoReadyBoard()` 预置“第一行差一格成线”，进主页后点第 4 格即触发
-  `.bingo-overlay`。注意 `loadState` 会把当前线数记为“已见”，所以必须预置**未成线**、再补一格。
+- **V2 默认 2-tab 布局（`ENABLE_PLAZA = false`）**：底栏仅渲染「挑战 (`0`)」和「我的 (`1`)」两个 tab；
+  `helpers.ts` 导出的 `TAB_INDEX` 会随 `ENABLE_PLAZA` 自动切换索引（关闭时 `{ index: 0, profile: 1 }`，
+  开启时 `{ index: 0, plaza: 1, profile: 2 }`）。`plaza.e2e.ts` 与 `visual.e2e.ts` 中的广场用例会在
+  `ENABLE_PLAZA = false` 时自动 skip。
+- **打卡与 Bingo 触发**：V2 点击格子直接弹出 `CellCheckinModal`（`.sheet`），点击 `.action-secondary`
+  （「✓ 无图直接打勾」）即可完成打卡，不再依赖原生 `ActionSheet`。`seedBingoReadyBoard()` 预置
+  `binwak-v2-cache/guest` 为“第一行差一格成线”，点第 4 格并点击打勾按钮即触发 `.bingo-overlay`。
 - mp-weixin automator 对动态绑定的 `#id` 选择器不可靠，优先用 `.class` + 索引（如 `page.$$('.cell')[3]`）。
 
 ## 运行
@@ -77,7 +81,7 @@ npm run test:e2e:h5
 
 - 选择器用 `page.$('.cls')` / `page.$$('.cls')`，文本用 `el.text()`，点击 `el.tap()`。
 - 进主页统一用 `gotoMain()`（内部已 seed `binwak-onboarded` 并 `reLaunch`）。
-- 切 tab 用 `switchTab(page, idx)`（0=挑战 1=广场 2=我的），走真实点击。
+- 切 tab 用 `switchTab(page, TAB_INDEX.xxx)`（V2 默认 2-tab：`index = 0`, `profile = 1`；开启 `ENABLE_PLAZA` 后 `plaza = 1`, `profile = 2`），走真实点击。
 - mp-weixin 不支持跨组件选择器；`reLaunch` 后需 `waitFor` 留足渲染时间。
 - 文件名用 `*.e2e.ts`，与 Vitest 单元测试（`*.test.ts`）天然隔离，互不影响。
 
@@ -89,32 +93,33 @@ npm run test:e2e:h5
 
 ## 视觉回归测试（visual regression）
 
-`visual.e2e.ts` 对三个 tab 截图并与基准图做**像素比对**（jest-image-snapshot）。
+`visual.e2e.ts` 对已启用的主 tab 截图并与基准图做**像素比对**（jest-image-snapshot）。
+V2 默认 `ENABLE_PLAZA = false`，仅校验 `tab-home` 与 `tab-profile` 两张基准图；开启 `ENABLE_PLAZA = true` 时自动纳入 `tab-plaza`。
 
 - 基准图：`tests/e2e/__image_snapshots__/tab-*.png`，**已提交**入库。
 - 比对失败时会在 `__diff_output__/` 生成差异图（已 gitignore，仅本地查看）。
 - 容差：`helpers.ts` 的 `imageSnapshotOptions`（SSIM + 2% 阈值）吸收抗锯齿差异。
 
-更新基准（首次，或确认是有意的 UI 改动后）：
+更新基准（首次，或确认 V2 UI 改动符合预期后）：
 
 ```bash
-npm run test:e2e:mp -- visual.e2e -u   # -u 重写基准图（automator 自动编译）
+UPDATE_SNAPSHOTS=1 npm run test:e2e:mp -- visual.e2e
+# 或直接使用 Jest 的 -u 参数：
+npm run test:e2e:mp -- visual.e2e -u
 ```
 
-日常回归（与基准比对，不加 -u）：
+日常回归（与基准比对，不加环境变量 / `-u`）：
 
 ```bash
 npm run test:e2e:mp -- visual.e2e
 ```
 
-**数据稳定性**：视觉用例在进入主页前调用 `seedFixtures()`，向本地 storage 注入
-一组**固定的测试数据**（确定的卡片标题、棋盘内容/完成态、昵称、主题）。因此基准图
-**完全自包含、可复现**，不依赖后端数据或当前日期。这是纯测试侧 fixture，不改动任何
-生产代码（注意：`safeStorage` 不做 JSON 序列化，对象/数字要直接写入，不能 stringify）。
+**数据稳定性**：视觉用例在进入主页前调用 `seedFixtures()`，清掉本地鉴权与出箱键并向
+`binwak-v2-cache/guest` 注入一组**固定的 V2 读缓存数据**（确定的卡片标题、4×4 棋盘内容/完成态、
+昵称、主题、角落印记开关）。因此基准图**完全自包含、可复现**，不依赖后端数据或当前日期。
 
-广场（plaza）的列表来自 `/api/templates`，在离线测试运行时取不到数据，故视觉用例在切到
-广场前调用 `mockPlazaTemplates()`（用 `mockUniMethod('request', …)` 返回固定的
-`PLAZA_TEMPLATES_FIXTURE`），让基准图包含真实卡片而非空列表，截图后 `restorePlazaTemplates()`
-还原以免影响「我的」tab 的请求。改动 mock 数据或广场布局后，需用 `-u` 重新生成
-`tab-plaza.png` 基准图。
+开启 `ENABLE_PLAZA = true` 后，广场（plaza）列表来自 `/api/templates`，在离线测试运行时取不到数据，
+视觉用例会在切到广场前调用 `mockPlazaTemplates()` 返回固定的 `PLAZA_TEMPLATES_FIXTURE`，截图后在
+`finally` 中调用 `restorePlazaTemplates()` 还原。改动 mock 数据或广场布局后，同样使用
+`UPDATE_SNAPSHOTS=1` 重新生成 `tab-plaza.png` 基准图。
 

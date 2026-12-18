@@ -1,7 +1,11 @@
-import { describe, it, expect, vi } from 'vitest'
-import request from 'supertest'
+import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest'
 import { createApp } from '../src/app'
-import { createTestUser, authHeader } from './helpers'
+import {
+  createTestUser,
+  authHeader,
+  createBoundTestServer,
+  type BoundTestServer,
+} from './helpers'
 import { ensureSystemAdminUser, getDb } from '../src/db/database'
 
 vi.mock('../src/services/moderation', () => ({
@@ -9,6 +13,16 @@ vi.mock('../src/services/moderation', () => ({
 }))
 
 const app = createApp()
+let boundServer: BoundTestServer
+const api = () => boundServer.request()
+
+beforeAll(async () => {
+  boundServer = await createBoundTestServer(app)
+})
+
+afterAll(async () => {
+  await boundServer?.close()
+})
 
 /** Helper: create a 3×3 template */
 function make3x3(overrides: Record<string, any> = {}) {
@@ -24,7 +38,7 @@ describe('Templates API', () => {
   // ── GET /api/templates (public) ──
   describe('GET /api/templates', () => {
     it('returns empty list when no templates exist', async () => {
-      const res = await request(app).get('/api/templates')
+      const res = await api().get('/api/templates')
 
       expect(res.status).toBe(200)
       expect(res.body.success).toBe(true)
@@ -37,13 +51,13 @@ describe('Templates API', () => {
 
       // Create 3 templates
       for (let i = 1; i <= 3; i++) {
-        await request(app)
+        await api()
           .post('/api/templates')
           .set('Authorization', authHeader(token))
           .send(make3x3({ title: `模板${i}`, category: 'creative' }))
       }
 
-      const res = await request(app).get('/api/templates?limit=2&page=1')
+      const res = await api().get('/api/templates?limit=2&page=1')
 
       expect(res.status).toBe(200)
       expect(res.body.data.templates).toHaveLength(2)
@@ -53,17 +67,17 @@ describe('Templates API', () => {
     it('filters by category', async () => {
       const { token } = createTestUser()
 
-      await request(app)
+      await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token))
         .send(make3x3({ title: '城市探索', category: 'creative' }))
 
-      await request(app)
+      await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token))
         .send(make3x3({ title: '运动打卡', category: 'nicetry' }))
 
-      const res = await request(app).get('/api/templates?category=creative')
+      const res = await api().get('/api/templates?category=creative')
 
       expect(res.status).toBe(200)
       expect(res.body.data.templates).toHaveLength(1)
@@ -74,19 +88,19 @@ describe('Templates API', () => {
       const { token } = createTestUser()
       const db = getDb()
 
-      const a = await request(app)
+      const a = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token))
         .send(make3x3({ title: '普通模板' }))
 
-      const b = await request(app)
+      const b = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token))
         .send(make3x3({ title: '置顶模板' }))
 
       db.prepare('UPDATE templates SET is_pinned = 1 WHERE id = ?').run(b.body.data.id)
 
-      const res = await request(app).get('/api/templates?sort=recommend')
+      const res = await api().get('/api/templates?sort=recommend')
 
       expect(res.status).toBe(200)
       expect(res.body.data.templates[0].title).toBe('置顶模板')
@@ -96,22 +110,22 @@ describe('Templates API', () => {
       const { token } = createTestUser()
       const { token: t2 } = createTestUser('faver2')
 
-      const a = await request(app)
+      const a = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token))
         .send(make3x3({ title: '普通模板' }))
 
-      const b = await request(app)
+      const b = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token))
         .send(make3x3({ title: '热门模板' }))
 
       // Favorite b
-      await request(app)
+      await api()
         .post(`/api/templates/${b.body.data.id}/favorite`)
         .set('Authorization', authHeader(t2))
 
-      const res = await request(app).get('/api/templates?sort=recommend')
+      const res = await api().get('/api/templates?sort=recommend')
 
       expect(res.body.data.templates[0].title).toBe('热门模板')
     })
@@ -122,22 +136,22 @@ describe('Templates API', () => {
       const db = getDb()
 
       // Template A: favorited, not pinned
-      const a = await request(app)
+      const a = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token))
         .send(make3x3({ title: '热门模板' }))
-      await request(app)
+      await api()
         .post(`/api/templates/${a.body.data.id}/favorite`)
         .set('Authorization', authHeader(t2))
 
       // Template B: pinned, not favorited
-      const b = await request(app)
+      const b = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token))
         .send(make3x3({ title: '置顶模板' }))
       db.prepare('UPDATE templates SET is_pinned = 1 WHERE id = ?').run(b.body.data.id)
 
-      const res = await request(app).get('/api/templates?sort=recommend')
+      const res = await api().get('/api/templates?sort=recommend')
 
       expect(res.body.data.templates[0].title).toBe('置顶模板') // pinned first
       expect(res.body.data.templates[1].title).toBe('热门模板')
@@ -146,17 +160,17 @@ describe('Templates API', () => {
     it('searches by keyword', async () => {
       const { token } = createTestUser()
 
-      await request(app)
+      await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token))
         .send(make3x3({ title: '北京城市探索' }))
 
-      await request(app)
+      await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token))
         .send(make3x3({ title: '运动健身挑战' }))
 
-      const res = await request(app).get('/api/templates?keyword=城市')
+      const res = await api().get('/api/templates?keyword=城市')
 
       expect(res.status).toBe(200)
       expect(res.body.data.templates).toHaveLength(1)
@@ -168,17 +182,17 @@ describe('Templates API', () => {
       const db = getDb()
       db.prepare('UPDATE users SET nickname = ? WHERE id = ?').run('测试作者', userId)
 
-      const createRes = await request(app)
+      const createRes = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token))
         .send(make3x3({ title: '作者测试' }))
 
       // Favorite it
-      await request(app)
+      await api()
         .post(`/api/templates/${createRes.body.data.id}/favorite`)
         .set('Authorization', authHeader(token))
 
-      const res = await request(app)
+      const res = await api()
         .get('/api/templates')
         .set('Authorization', authHeader(token))
 
@@ -191,17 +205,17 @@ describe('Templates API', () => {
     it('sorts by newest by default', async () => {
       const { token } = createTestUser()
 
-      const res1 = await request(app)
+      const res1 = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token))
         .send(make3x3({ title: '旧模板' }))
 
-      const res2 = await request(app)
+      const res2 = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token))
         .send(make3x3({ title: '新模板' }))
 
-      const res = await request(app).get('/api/templates?sort=newest')
+      const res = await api().get('/api/templates?sort=newest')
 
       expect(res.status).toBe(200)
       expect(res.body.data.templates[0].id).toBe(res2.body.data.id)
@@ -214,27 +228,27 @@ describe('Templates API', () => {
       const { token: u2 } = createTestUser('pop-u2')
       const db = getDb()
 
-      const tLow = await request(app)
+      const tLow = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token))
         .send(make3x3({ title: '低使用模板' }))
 
-      const tHigh = await request(app)
+      const tHigh = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token))
         .send(make3x3({ title: '高使用模板' }))
 
-      const tPinned = await request(app)
+      const tPinned = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token))
         .send(make3x3({ title: '置顶零使用模板' }))
 
-      await request(app).post(`/api/templates/${tHigh.body.data.id}/use`).set('Authorization', authHeader(u1))
-      await request(app).post(`/api/templates/${tHigh.body.data.id}/use`).set('Authorization', authHeader(u2))
-      await request(app).post(`/api/templates/${tLow.body.data.id}/use`).set('Authorization', authHeader(u1))
+      await api().post(`/api/templates/${tHigh.body.data.id}/use`).set('Authorization', authHeader(u1))
+      await api().post(`/api/templates/${tHigh.body.data.id}/use`).set('Authorization', authHeader(u2))
+      await api().post(`/api/templates/${tLow.body.data.id}/use`).set('Authorization', authHeader(u1))
       db.prepare('UPDATE templates SET is_pinned = 1 WHERE id = ?').run(tPinned.body.data.id)
 
-      const res = await request(app).get('/api/templates?sort=popular')
+      const res = await api().get('/api/templates?sort=popular')
       expect(res.status).toBe(200)
       expect(res.body.data.templates.map((t: any) => t.title)).toEqual([
         '置顶零使用模板',
@@ -245,20 +259,20 @@ describe('Templates API', () => {
 
     it('GET /api/templates/mine computes real isFavorite', async () => {
       const { token } = createTestUser('mine-fav-user')
-      const t1 = await request(app)
+      const t1 = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token))
         .send(make3x3({ title: '已收藏的自建模板' }))
-      const t2 = await request(app)
+      const t2 = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token))
         .send(make3x3({ title: '未收藏的自建模板' }))
 
-      await request(app)
+      await api()
         .post(`/api/templates/${t1.body.data.id}/favorite`)
         .set('Authorization', authHeader(token))
 
-      const res = await request(app)
+      const res = await api()
         .get('/api/templates/mine')
         .set('Authorization', authHeader(token))
 
@@ -272,12 +286,12 @@ describe('Templates API', () => {
       const userA = createTestUser('openid-A')
       const userB = createTestUser('openid-B')
 
-      await request(app).post('/api/templates').set('Authorization', authHeader(userA.token))
+      await api().post('/api/templates').set('Authorization', authHeader(userA.token))
         .send(make3x3({ title: 'A 的模板' }))
-      await request(app).post('/api/templates').set('Authorization', authHeader(userB.token))
+      await api().post('/api/templates').set('Authorization', authHeader(userB.token))
         .send(make3x3({ title: 'B 的模板' }))
 
-      const res = await request(app).get('/api/templates/mine')
+      const res = await api().get('/api/templates/mine')
         .set('Authorization', authHeader(userA.token))
 
       expect(res.status).toBe(200)
@@ -286,7 +300,7 @@ describe('Templates API', () => {
     })
 
     it('GET /api/templates/mine requires authentication', async () => {
-      const res = await request(app).get('/api/templates/mine')
+      const res = await api().get('/api/templates/mine')
       expect(res.status).toBe(401)
     })
 
@@ -301,7 +315,7 @@ describe('Templates API', () => {
       const insertCell = db.prepare('INSERT INTO template_cells (template_id, position, title) VALUES (?, ?, ?)')
       for (let i = 0; i < 9; i++) insertCell.run(templateId, i, `格子${i}`)
 
-      const res = await request(app).get('/api/templates')
+      const res = await api().get('/api/templates')
 
       expect(res.status).toBe(200)
       expect(res.body.data.templates[0].authorName).toBe('Binwak')
@@ -313,12 +327,12 @@ describe('Templates API', () => {
     it('returns template details with new fields', async () => {
       const { token } = createTestUser()
 
-      const createRes = await request(app)
+      const createRes = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token))
         .send(make3x3({ title: '详情测试', description: '这是一个测试模板', category: 'creative' }))
 
-      const res = await request(app).get(`/api/templates/${createRes.body.data.id}`)
+      const res = await api().get(`/api/templates/${createRes.body.data.id}`)
 
       expect(res.status).toBe(200)
       expect(res.body.data.title).toBe('详情测试')
@@ -332,7 +346,7 @@ describe('Templates API', () => {
     })
 
     it('returns 404 for non-existent template', async () => {
-      const res = await request(app).get('/api/templates/99999')
+      const res = await api().get('/api/templates/99999')
 
       expect(res.status).toBe(404)
       expect(res.body.success).toBe(false)
@@ -342,7 +356,7 @@ describe('Templates API', () => {
   // ── POST /api/templates (create) ──
   describe('POST /api/templates', () => {
     it('requires authentication', async () => {
-      const res = await request(app)
+      const res = await api()
         .post('/api/templates')
         .send(make3x3({ title: '无授权模板' }))
 
@@ -353,7 +367,7 @@ describe('Templates API', () => {
       const { token, userId } = createTestUser()
       getDb().prepare('UPDATE users SET nickname = ? WHERE id = ?').run('漫步达人', userId)
 
-      const res = await request(app)
+      const res = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token))
         .send(make3x3({ title: '我的模板', description: '适合周末探索', category: 'creative' }))
@@ -372,7 +386,7 @@ describe('Templates API', () => {
       const { token: creatorToken } = createTestUser('unlisted-creator')
       const { token: friendToken } = createTestUser('unlisted-friend')
 
-      const createRes = await request(app)
+      const createRes = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(creatorToken))
         .send(make3x3({ title: '好友私密分享卡', visibility: 'unlisted' }))
@@ -382,18 +396,18 @@ describe('Templates API', () => {
       const templateId = createRes.body.data.id
 
       // Excluded from public Plaza list
-      const listRes = await request(app).get('/api/templates')
+      const listRes = await api().get('/api/templates')
       expect(listRes.status).toBe(200)
       expect(listRes.body.data.templates.some((t: any) => t.id === templateId)).toBe(false)
 
       // Readable directly via GET /api/templates/:id
-      const detailRes = await request(app).get(`/api/templates/${templateId}`)
+      const detailRes = await api().get(`/api/templates/${templateId}`)
       expect(detailRes.status).toBe(200)
       expect(detailRes.body.data.title).toBe('好友私密分享卡')
       expect(detailRes.body.data.visibility).toBe('unlisted')
 
       // Usable via POST /api/templates/:id/use and persists sourceTemplateId + consistent Board fields
-      const useRes = await request(app)
+      const useRes = await api()
         .post(`/api/templates/${templateId}/use`)
         .set('Authorization', authHeader(friendToken))
       expect(useRes.status).toBe(201)
@@ -403,7 +417,7 @@ describe('Templates API', () => {
       expect(useRes.body.data.cells[0].completedAt).toBeUndefined()
 
       // Rejects invalid visibility values
-      const badVis = await request(app)
+      const badVis = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(creatorToken))
         .send(make3x3({ title: '非法可见性', visibility: 'secret' }))
@@ -421,7 +435,7 @@ describe('Templates API', () => {
         ...(j === 1 ? { illustrationPath: 'templates/t9/snap.jpg' } : {}),
       }))
 
-      const createRes = await request(app)
+      const createRes = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(creatorToken))
         .send({ title: 'UGC配图模板', gridSize: 3, visibility: 'unlisted', cells })
@@ -431,7 +445,7 @@ describe('Templates API', () => {
       expect(createRes.body.data.cells[0].imageUrl).toContain('illustrations/u1/ugc-art.png')
       expect(createRes.body.data.cells[1].illustrationPath).toBe('templates/t9/snap.jpg')
 
-      const useRes = await request(app)
+      const useRes = await api()
         .post(`/api/templates/${createRes.body.data.id}/use`)
         .set('Authorization', authHeader(userToken))
       expect(useRes.status).toBe(201)
@@ -439,7 +453,7 @@ describe('Templates API', () => {
       expect(useRes.body.data.cells[1].illustrationPath).toBe('templates/t9/snap.jpg')
 
       // Reject private photos/ key
-      const badPrivate = await request(app)
+      const badPrivate = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(creatorToken))
         .send({
@@ -454,7 +468,7 @@ describe('Templates API', () => {
       expect(badPrivate.status).toBe(400)
 
       // Reject path-traversal key
-      const badTraversal = await request(app)
+      const badTraversal = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(creatorToken))
         .send({
@@ -472,7 +486,7 @@ describe('Templates API', () => {
     it('validates required fields', async () => {
       const { token } = createTestUser()
 
-      const res = await request(app)
+      const res = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token))
         .send({ description: '没有标题' })
@@ -484,7 +498,7 @@ describe('Templates API', () => {
     it('validates gridSize matches cells count', async () => {
       const { token } = createTestUser()
 
-      const res = await request(app)
+      const res = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token))
         .send({
@@ -500,7 +514,7 @@ describe('Templates API', () => {
     it('validates gridSize range (3-7)', async () => {
       const { token } = createTestUser()
 
-      const res = await request(app)
+      const res = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token))
         .send({
@@ -516,7 +530,7 @@ describe('Templates API', () => {
     it('validates title max length', async () => {
       const { token } = createTestUser()
 
-      const res = await request(app)
+      const res = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token))
         .send(make3x3({ title: '这是一个超级长的标题用来测试标题长度校验的啊啊啊啊啊啊啊啊啊啊啊啊啊啊啊' }))
@@ -528,7 +542,7 @@ describe('Templates API', () => {
     it('validates description max length', async () => {
       const { token } = createTestUser()
 
-      const res = await request(app)
+      const res = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token))
         .send(make3x3({ description: 'x'.repeat(101) }))
@@ -541,7 +555,7 @@ describe('Templates API', () => {
   // ── POST /api/templates/:id/favorite ──
   describe('POST /api/templates/:id/favorite', () => {
     it('requires authentication', async () => {
-      const res = await request(app).post('/api/templates/1/favorite')
+      const res = await api().post('/api/templates/1/favorite')
       expect(res.status).toBe(401)
     })
 
@@ -549,12 +563,12 @@ describe('Templates API', () => {
       const { token } = createTestUser()
       const { token: t2 } = createTestUser('faver4')
 
-      const createRes = await request(app)
+      const createRes = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token))
         .send(make3x3({ title: '可赞模板' }))
 
-      const res = await request(app)
+      const res = await api()
         .post(`/api/templates/${createRes.body.data.id}/favorite`)
         .set('Authorization', authHeader(t2))
 
@@ -567,18 +581,18 @@ describe('Templates API', () => {
       const { token } = createTestUser()
       const { token: t2 } = createTestUser('faver5')
 
-      const createRes = await request(app)
+      const createRes = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token))
         .send(make3x3({ title: '取赞模板' }))
 
       // Favorite
-      await request(app)
+      await api()
         .post(`/api/templates/${createRes.body.data.id}/favorite`)
         .set('Authorization', authHeader(t2))
 
       // Unfavorite
-      const res = await request(app)
+      const res = await api()
         .post(`/api/templates/${createRes.body.data.id}/favorite`)
         .set('Authorization', authHeader(t2))
 
@@ -591,16 +605,16 @@ describe('Templates API', () => {
       const { token: t2 } = createTestUser('faverA')
       const { token: t3 } = createTestUser('faverB')
 
-      const createRes = await request(app)
+      const createRes = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token))
         .send(make3x3({ title: '多赞模板' }))
 
-      await request(app)
+      await api()
         .post(`/api/templates/${createRes.body.data.id}/favorite`)
         .set('Authorization', authHeader(t2))
 
-      const res = await request(app)
+      const res = await api()
         .post(`/api/templates/${createRes.body.data.id}/favorite`)
         .set('Authorization', authHeader(t3))
 
@@ -610,7 +624,7 @@ describe('Templates API', () => {
     it('returns 404 for non-existent template', async () => {
       const { token } = createTestUser()
 
-      const res = await request(app)
+      const res = await api()
         .post('/api/templates/99999/favorite')
         .set('Authorization', authHeader(token))
 
@@ -621,7 +635,7 @@ describe('Templates API', () => {
   // ── POST /api/templates/:id/use ──
   describe('POST /api/templates/:id/use', () => {
     it('requires authentication', async () => {
-      const res = await request(app).post('/api/templates/1/use')
+      const res = await api().post('/api/templates/1/use')
 
       expect(res.status).toBe(401)
     })
@@ -630,12 +644,12 @@ describe('Templates API', () => {
       const { token: creatorToken } = createTestUser('creator')
       const { token: userToken } = createTestUser('user')
 
-      const templateRes = await request(app)
+      const templateRes = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(creatorToken))
         .send(make3x3({ title: '可用模板' }))
 
-      const useRes = await request(app)
+      const useRes = await api()
         .post(`/api/templates/${templateRes.body.data.id}/use`)
         .set('Authorization', authHeader(userToken))
 
@@ -649,16 +663,16 @@ describe('Templates API', () => {
       const { token: creatorToken } = createTestUser('creator2')
       const { token: userToken } = createTestUser('user2')
 
-      const templateRes = await request(app)
+      const templateRes = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(creatorToken))
         .send(make3x3({ title: '计数模板' }))
 
-      await request(app)
+      await api()
         .post(`/api/templates/${templateRes.body.data.id}/use`)
         .set('Authorization', authHeader(userToken))
 
-      const detailRes = await request(app).get(`/api/templates/${templateRes.body.data.id}`)
+      const detailRes = await api().get(`/api/templates/${templateRes.body.data.id}`)
 
       expect(detailRes.body.data.useCount).toBe(1)
     })
@@ -666,7 +680,7 @@ describe('Templates API', () => {
     it('returns 404 for non-existent template', async () => {
       const { token } = createTestUser()
 
-      const res = await request(app)
+      const res = await api()
         .post('/api/templates/99999/use')
         .set('Authorization', authHeader(token))
 
@@ -677,7 +691,7 @@ describe('Templates API', () => {
       const { token: creatorToken } = createTestUser('dedup-creator')
       const { token: userToken } = createTestUser('dedup-user')
 
-      const templateRes = await request(app)
+      const templateRes = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(creatorToken))
         .send(make3x3({ title: '去重模板' }))
@@ -685,16 +699,16 @@ describe('Templates API', () => {
       const templateId = templateRes.body.data.id
 
       // First use — should increment
-      await request(app)
+      await api()
         .post(`/api/templates/${templateId}/use`)
         .set('Authorization', authHeader(userToken))
 
       // Second use by same user — should NOT increment
-      await request(app)
+      await api()
         .post(`/api/templates/${templateId}/use`)
         .set('Authorization', authHeader(userToken))
 
-      const detailRes = await request(app).get(`/api/templates/${templateId}`)
+      const detailRes = await api().get(`/api/templates/${templateId}`)
       expect(detailRes.body.data.useCount).toBe(1)
     })
 
@@ -703,22 +717,22 @@ describe('Templates API', () => {
       const { token: user1Token } = createTestUser('multi-user1')
       const { token: user2Token } = createTestUser('multi-user2')
 
-      const templateRes = await request(app)
+      const templateRes = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(creatorToken))
         .send(make3x3({ title: '多用户模板' }))
 
       const templateId = templateRes.body.data.id
 
-      await request(app)
+      await api()
         .post(`/api/templates/${templateId}/use`)
         .set('Authorization', authHeader(user1Token))
 
-      await request(app)
+      await api()
         .post(`/api/templates/${templateId}/use`)
         .set('Authorization', authHeader(user2Token))
 
-      const detailRes = await request(app).get(`/api/templates/${templateId}`)
+      const detailRes = await api().get(`/api/templates/${templateId}`)
       expect(detailRes.body.data.useCount).toBe(2)
     })
   })
@@ -726,7 +740,7 @@ describe('Templates API', () => {
   // ── DELETE /api/templates/:id ──
   describe('DELETE /api/templates/:id', () => {
     it('requires authentication', async () => {
-      const res = await request(app).delete('/api/templates/1')
+      const res = await api().delete('/api/templates/1')
 
       expect(res.status).toBe(401)
     })
@@ -734,18 +748,18 @@ describe('Templates API', () => {
     it('deletes own template', async () => {
       const { token } = createTestUser()
 
-      const createRes = await request(app)
+      const createRes = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token))
         .send(make3x3({ title: '待删除' }))
 
-      const deleteRes = await request(app)
+      const deleteRes = await api()
         .delete(`/api/templates/${createRes.body.data.id}`)
         .set('Authorization', authHeader(token))
 
       expect(deleteRes.status).toBe(200)
 
-      const detailRes = await request(app).get(`/api/templates/${createRes.body.data.id}`)
+      const detailRes = await api().get(`/api/templates/${createRes.body.data.id}`)
       expect(detailRes.status).toBe(404)
     })
 
@@ -753,12 +767,12 @@ describe('Templates API', () => {
       const { token: token1 } = createTestUser('user1')
       const { token: token2 } = createTestUser('user2')
 
-      const createRes = await request(app)
+      const createRes = await api()
         .post('/api/templates')
         .set('Authorization', authHeader(token1))
         .send(make3x3({ title: '他人的模板' }))
 
-      const deleteRes = await request(app)
+      const deleteRes = await api()
         .delete(`/api/templates/${createRes.body.data.id}`)
         .set('Authorization', authHeader(token2))
 

@@ -75,6 +75,11 @@ function columns(db: Database.Database, table: string): string[] {
   return (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name)
 }
 
+function tables(db: Database.Database): string[] {
+  return (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[])
+    .map((r) => r.name)
+}
+
 function indexes(db: Database.Database): string[] {
   return (db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as { name: string }[])
     .map((r) => r.name)
@@ -181,11 +186,15 @@ describe('migration runner', () => {
     expect(columns(db, 'cells')).toContain('location_name')
     expect(columns(db, 'templates')).toContain('visibility')
 
-    const applied = db.prepare('SELECT version FROM schema_migrations').all() as { version: string }[]
+    const applied = db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as { version: string }[]
     expect(applied.map((r) => r.version)).toEqual([
       '0001_add_user_and_template_columns',
       '0002_v2_columns',
+      '0003_drop_legacy_tables',
     ])
+    expect(tables(db)).not.toContain('illustrations')
+    expect(tables(db)).not.toContain('word_banks')
+    expect(tables(db)).not.toContain('webhooks')
     db.close()
   })
 
@@ -198,6 +207,7 @@ describe('migration runner', () => {
     expect(applied.map((r) => r.version)).toEqual([
       '0001_add_user_and_template_columns',
       '0002_v2_columns',
+      '0003_drop_legacy_tables',
     ])
     db.close()
   })
@@ -216,11 +226,12 @@ describe('migration runner', () => {
     expect(applied.map((r) => r.version)).toEqual([
       '0001_add_user_and_template_columns',
       '0002_v2_columns',
+      '0003_drop_legacy_tables',
     ])
     db.close()
   })
 
-  it('baselines a fresh schema.sql DB for both 0001 and 0002 without duplicate-column errors', () => {
+  it('baselines a fresh schema.sql DB for both 0001 and 0002 and runs 0003 idempotently', () => {
     const db = new Database(':memory:')
     const schema = fs.readFileSync(path.resolve(__dirname, '../src/db/schema.sql'), 'utf-8')
     db.exec(schema)
@@ -232,14 +243,20 @@ describe('migration runner', () => {
     expect(applied.map((r) => r.version)).toEqual([
       '0001_add_user_and_template_columns',
       '0002_v2_columns',
+      '0003_drop_legacy_tables',
     ])
+    expect(tables(db)).not.toContain('word_banks')
+    expect(tables(db)).not.toContain('illustrations')
+    expect(tables(db)).not.toContain('webhooks')
     db.close()
   })
 
-  it('migrates a realistic V1 DB with existing rows, preserves data, adds V2 defaults/indexes, and passes foreign_key_check', () => {
+  it('migrates a realistic V1 DB with existing rows, drops legacy tables, preserves active data, adds V2 defaults/indexes, and passes foreign_key_check', () => {
     const db = new Database(':memory:')
     db.pragma('foreign_keys = ON')
     db.exec(createV1SchemaSql())
+    db.exec('CREATE TABLE webhooks (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL)')
+    db.prepare("INSERT INTO webhooks (url) VALUES ('https://example.com/hook')").run()
 
     // Seed realistic V1 rows across all tables
     const userId = db
@@ -281,17 +298,19 @@ describe('migration runner', () => {
     expect(template.title).toBe('老城漫步')
     expect(template.visibility).toBe('public')
 
-    // V1 tables intact
-    expect((db.prepare('SELECT COUNT(*) AS n FROM word_banks').get() as { n: number }).n).toBe(1)
-    expect((db.prepare('SELECT COUNT(*) AS n FROM illustrations').get() as { n: number }).n).toBe(1)
+    // Retired V1 tables dropped by 0003
+    const remainingTables = tables(db)
+    expect(remainingTables).not.toContain('webhooks')
+    expect(remainingTables).not.toContain('word_banks')
+    expect(remainingTables).not.toContain('illustrations')
 
-    // All 5 V2 indexes created
+    // Active V2 indexes present
     const idx = indexes(db)
     expect(idx).toContain('idx_cells_image_name')
     expect(idx).toContain('idx_cells_illustration_path')
     expect(idx).toContain('idx_template_cells_image_path')
-    expect(idx).toContain('idx_illustrations_image_path')
     expect(idx).toContain('idx_templates_plaza_recommend')
+    expect(idx).not.toContain('idx_illustrations_image_path')
 
     // Foreign key integrity check
     expect(db.pragma('foreign_key_check')).toEqual([])
@@ -300,6 +319,7 @@ describe('migration runner', () => {
     expect(applied.map((r) => r.version)).toEqual([
       '0001_add_user_and_template_columns',
       '0002_v2_columns',
+      '0003_drop_legacy_tables',
     ])
     db.close()
   })
@@ -399,13 +419,16 @@ describe('database lifecycle', () => {
       expect(user.nickname).toBe('Legacy')
       expect(columns(reopened, 'templates')).toContain('visibility')
       expect(indexes(reopened)).toContain('idx_templates_plaza_recommend')
+      expect(tables(reopened)).not.toContain('word_banks')
+      expect(tables(reopened)).not.toContain('illustrations')
 
-      // Closing and re-acquiring must not return a closed handle
+      // Closing and re-acquiring must not return a closed handle (even after legacy tables are dropped)
       closeDb()
       const secondHandle = getDb()
       expect(secondHandle.open).toBe(true)
       expect(secondHandle).not.toBe(reopened)
       expect((secondHandle.prepare('SELECT 1 AS ok').get() as { ok: number }).ok).toBe(1)
+      expect(tables(secondHandle)).not.toContain('illustrations')
     } finally {
       closeDb()
       config.dbPath = originalDbPath
