@@ -1,9 +1,23 @@
 /**
  * Shared canvas drawing helpers used across card style renderers.
  */
+import type {
+  Canvas2DContextLike,
+  CanvasImageLike,
+  CanvasNodeLike,
+} from './types'
+
+export const MAX_IMG_OBJ_CACHE_SIZE = 60
 
 /** Draw a rounded rectangle path (does NOT fill or stroke) */
-export function roundRect(ctx: any, x: number, y: number, w: number, h: number, r: number) {
+export function roundRect(
+  ctx: Pick<Canvas2DContextLike, 'beginPath' | 'moveTo' | 'lineTo' | 'arcTo' | 'closePath'>,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+): void {
   const cr = Math.min(r, w / 2, h / 2)
   ctx.beginPath()
   ctx.moveTo(x + cr, y)
@@ -18,25 +32,45 @@ export function roundRect(ctx: any, x: number, y: number, w: number, h: number, 
   ctx.closePath()
 }
 
-// Module-level cache: canvas Image objects keyed by src path. Memoization is
-// transparent (same image for a given src/canvas), so callers that don't need
-// caching are unaffected. Keyed by src and validated against the canvas node so
-// different canvases (e.g. bingoCanvas vs polaroidCanvas) never collide.
-const _imgObjCache = new Map<string, { img: any; canvas: any }>()
+// Module-level LRU cache: canvas Image objects keyed by src path.
+// Validated against the canvas node so different canvases (e.g. bingoCanvas vs
+// polaroidCanvas) never collide, and capped to bound memory usage.
+const _imgObjCache = new Map<string, { img: CanvasImageLike; canvas: CanvasNodeLike }>()
 
-/** Load an image from a path via Canvas 2D API (cached by src + canvas) */
-export function loadCanvasImage(canvas: any, src: string): Promise<any> {
+function setCachedImage(src: string, entry: { img: CanvasImageLike; canvas: CanvasNodeLike }): void {
+  if (_imgObjCache.has(src)) {
+    _imgObjCache.delete(src)
+  }
+  while (_imgObjCache.size >= MAX_IMG_OBJ_CACHE_SIZE) {
+    const oldestKey = _imgObjCache.keys().next().value
+    if (oldestKey === undefined) break
+    _imgObjCache.delete(oldestKey)
+  }
+  _imgObjCache.set(src, entry)
+}
+
+export function clearImgObjCache(): void {
+  _imgObjCache.clear()
+}
+
+export function getImgObjCacheSize(): number {
+  return _imgObjCache.size
+}
+
+/** Load an image from a path via Canvas 2D API (LRU-cached by src + canvas) */
+export function loadCanvasImage(canvas: CanvasNodeLike, src: string): Promise<CanvasImageLike> {
   const cached = _imgObjCache.get(src)
   if (cached && cached.canvas === canvas) {
+    setCachedImage(src, cached)
     return Promise.resolve(cached.img)
   }
   return new Promise((resolve, reject) => {
     const img = canvas.createImage()
     img.onload = () => {
-      _imgObjCache.set(src, { img, canvas })
+      setCachedImage(src, { img, canvas })
       resolve(img)
     }
-    img.onerror = (e: any) => reject(e)
+    img.onerror = (err: unknown) => reject(err)
     img.src = src
   })
 }
@@ -46,7 +80,12 @@ export function loadCanvasImage(canvas: any, src: string): Promise<any> {
  * strings; if the text exceeds maxLines, the last line is truncated with an
  * ellipsis.
  */
-export function wrapText(ctx: any, text: string, maxWidth: number, maxLines: number = 3): string[] {
+export function wrapText(
+  ctx: Pick<Canvas2DContextLike, 'measureText'>,
+  text: string,
+  maxWidth: number,
+  maxLines: number = 3,
+): string[] {
   const lines: string[] = []
   let current = ''
   for (const char of text) {
@@ -62,7 +101,6 @@ export function wrapText(ctx: any, text: string, maxWidth: number, maxLines: num
   if (current && lines.length < maxLines) {
     lines.push(current)
   } else if (current && lines.length === maxLines) {
-    // Append ellipsis to last line
     let last = lines[maxLines - 1]
     while (last.length > 0 && ctx.measureText(last + '…').width > maxWidth) {
       last = last.slice(0, -1)
@@ -73,7 +111,13 @@ export function wrapText(ctx: any, text: string, maxWidth: number, maxLines: num
 }
 
 /** Generate tiled noise texture for paper feel */
-export function drawNoiseTile(ctx: any, w: number, h: number, alpha: number = 15, seed: number = 12345) {
+export function drawNoiseTile(
+  ctx: Pick<Canvas2DContextLike, 'createImageData' | 'putImageData'>,
+  w: number,
+  h: number,
+  alpha: number = 15,
+  seed: number = 12345,
+): void {
   const noiseW = 200
   const noiseH = 200
   const noiseImageData = ctx.createImageData(noiseW, noiseH)

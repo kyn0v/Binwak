@@ -45,8 +45,8 @@
       <image class="start-logo" src="/static/logo.png" mode="aspectFit" />
       <text class="start-title">准备好了吗？</text>
       <text class="start-desc">「好奇心和直觉是我们的向导」</text>
-      <view class="start-btn" @tap="onStart">
-        <text class="start-btn-text">开始探索</text>
+      <view class="start-btn" :class="{ disabled: starting }" @tap="onStart">
+        <text class="start-btn-text">{{ starting ? '进入中…' : '开始探索' }}</text>
       </view>
     </view>
 
@@ -86,8 +86,14 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { STORAGE_KEYS } from '@/config/storageKeys'
-import { safeSet } from '@/utils/safeStorage'
-import { login, updateNickname } from '@/pages/index/api'
+import { getPlatform } from '@/platform'
+import {
+  ApiError,
+  ensureLoggedIn,
+  getAccessToken,
+  loginWithPlatform,
+  updateProfile,
+} from '@/services/api'
 
 // Emitted once onboarding completes; the host page reveals the app shell and
 // persists the ONBOARDED flag. This overlay never navigates, so the host page
@@ -101,26 +107,19 @@ const animating = ref(true)
 let touchStartX = 0
 
 // First-registration username picker state
+const starting = ref(false)
 const showNaming = ref(false)
 const nameInput = ref('')
 const defaultName = ref('')
 const savingName = ref(false)
 
-async function tryLogin() {
+function saveLocalNickname(name: string) {
+  const trimmed = name.trim().slice(0, 20)
+  if (!trimmed) return
   try {
-    const res = await login()
-    // Brand-new users get a one-time naming step before entering the app. The
-    // input is prefilled with the server-assigned default name, which the user
-    // can keep or overwrite with their own.
-    if (res.isNewUser) {
-      defaultName.value = res.nickname || ''
-      nameInput.value = res.nickname || ''
-      showNaming.value = true
-      return
-    }
-    finishOnboarding()
+    getPlatform().storage.set(STORAGE_KEYS.NICKNAME, trimmed)
   } catch {
-    // Login failed (offline, etc.) — stay on the overlay so the user can retry.
+    // Non-fatal: never block onboarding on storage errors
   }
 }
 
@@ -128,8 +127,56 @@ function finishOnboarding() {
   emit('done')
 }
 
+function enterOfflineMode(pendingNickname?: string) {
+  if (pendingNickname) {
+    saveLocalNickname(pendingNickname)
+  } else if (nameInput.value.trim()) {
+    saveLocalNickname(nameInput.value)
+  }
+  uni.showToast({ title: '当前离线，已进入本地模式', icon: 'none' })
+  finishOnboarding()
+}
+
+async function tryLogin() {
+  if (starting.value) return
+  starting.value = true
+  try {
+    if (!getAccessToken()) {
+      const res = await loginWithPlatform()
+      if (res.isNewUser) {
+        defaultName.value = res.nickname || ''
+        nameInput.value = res.nickname || ''
+        showNaming.value = true
+        return
+      }
+      if (res.nickname) {
+        saveLocalNickname(res.nickname)
+      }
+      finishOnboarding()
+      return
+    }
+
+    const ok = await ensureLoggedIn()
+    if (!ok) {
+      enterOfflineMode()
+      return
+    }
+    const trimmed = nameInput.value.trim().slice(0, 20)
+    if (trimmed) {
+      const profile = await updateProfile({ nickname: trimmed })
+      saveLocalNickname(profile.nickname || trimmed)
+    }
+    finishOnboarding()
+  } catch {
+    // Offline or network failure — never trap the user on the welcome overlay.
+    enterOfflineMode()
+  } finally {
+    starting.value = false
+  }
+}
+
 function skipName() {
-  if (defaultName.value) safeSet(STORAGE_KEYS.NICKNAME, defaultName.value)
+  if (defaultName.value) saveLocalNickname(defaultName.value)
   finishOnboarding()
 }
 
@@ -142,28 +189,45 @@ async function confirmName() {
   }
   // Unchanged from the server-assigned default — no need to call the API.
   if (trimmed === defaultName.value) {
-    safeSet(STORAGE_KEYS.NICKNAME, trimmed)
+    saveLocalNickname(trimmed)
     finishOnboarding()
     return
   }
   savingName.value = true
   try {
-    const profile = await updateNickname(trimmed)
-    safeSet(STORAGE_KEYS.NICKNAME, profile.nickname || trimmed)
+    const ok = await ensureLoggedIn()
+    if (!ok) {
+      enterOfflineMode(trimmed)
+      return
+    }
+    const profile = await updateProfile({ nickname: trimmed })
+    saveLocalNickname(profile.nickname || trimmed)
     finishOnboarding()
   } catch (err) {
-    uni.showToast({ title: (err as Error).message || '保存失败，请更换昵称', icon: 'none' })
+    if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+      uni.showToast({ title: err.message || '保存失败，请更换昵称', icon: 'none' })
+      return
+    }
+    enterOfflineMode(trimmed)
   } finally {
     savingName.value = false
   }
 }
 
-function onTouchStart(e: any) {
-  touchStartX = e.touches[0].clientX
+interface TouchEventLike {
+  touches?: ArrayLike<{ clientX: number }>
+  changedTouches?: ArrayLike<{ clientX: number }>
 }
 
-function onTouchEnd(e: any) {
-  const dx = e.changedTouches[0].clientX - touchStartX
+function onTouchStart(e: TouchEventLike) {
+  const first = e.touches?.[0]
+  if (first) touchStartX = first.clientX
+}
+
+function onTouchEnd(e: TouchEventLike) {
+  const first = e.changedTouches?.[0]
+  if (!first) return
+  const dx = first.clientX - touchStartX
   if (dx < -50 && step.value < 2) {
     goTo(step.value + 1)
   } else if (dx > 50 && step.value > 0) {
@@ -181,7 +245,6 @@ function goTo(idx: number) {
 
 async function onStart() {
   await tryLogin()
-  // If tryLogin fails the overlay stays put so the user can retry.
 }
 </script>
 
@@ -360,6 +423,10 @@ async function onStart() {
 
 .start-btn:active {
   transform: scale(0.96);
+}
+
+.start-btn.disabled {
+  opacity: 0.65;
 }
 
 .start-btn-text {

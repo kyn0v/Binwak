@@ -60,17 +60,16 @@
       <view class="sort-option" :class="{ 'sort-active': currentSort === 'newest' }" @tap="currentSort = 'newest'">最新</view>
     </view>
 
-    <!-- Content area: fills remaining space, scrolls internally -->
+    <!-- Content area: unified list for Discover & Favorites, fills remaining space and scrolls internally -->
     <scroll-view
-      v-if="topTab === 'discover'"
       class="template-list"
       scroll-y
       :scroll-top="scrollTopVal"
-      @scrolltolower="loadMore"
+      @scrolltolower="onReachBottom"
       @scroll="onScroll"
     >
       <!-- Loading skeleton -->
-      <view v-if="loading && templates.length === 0" class="skeleton-list">
+      <view v-if="isListLoading" class="skeleton-list">
         <view v-for="i in 3" :key="i" class="skeleton-card">
           <view class="skeleton-color-bar"></view>
           <view class="skeleton-title"></view>
@@ -80,8 +79,8 @@
           <view class="skeleton-footer"></view>
         </view>
       </view>
-      <view v-else class="template-cards">
-        <view v-for="tpl in templates" :key="tpl.id" class="template-card" @tap="openTemplate(tpl.id)">
+      <view v-else-if="displayedTemplates.length > 0" class="template-cards">
+        <view v-for="tpl in displayedTemplates" :key="tpl.id" class="template-card" @tap="openTemplate(tpl.id)">
           <view class="card-color-bar" :style="{ background: getCategoryColor(tpl.category) }"></view>
           <view class="card-body">
             <view class="card-title-row">
@@ -90,7 +89,12 @@
             </view>
             <text v-if="tpl.description" class="card-desc">{{ tpl.description }}</text>
             <view class="tag-cloud">
-              <view v-for="(word, idx) in tpl.previewCells.slice(0, 8)" :key="idx" class="tag-pill" :style="{ background: tagColors[idx % tagColors.length] }">
+              <view
+                v-for="(word, idx) in tpl.previewCells.slice(0, 8)"
+                :key="idx"
+                class="tag-pill"
+                :style="{ background: tagColors[idx % tagColors.length] }"
+              >
                 <text class="tag-text">{{ word }}</text>
               </view>
               <view v-if="tpl.previewCells.length > 8" class="tag-more">
@@ -119,82 +123,26 @@
           </view>
         </view>
       </view>
-      <view v-if="!loading && templates.length === 0" class="empty-state">
+      <view v-else-if="topTab === 'discover'" class="empty-state">
         <text class="empty-icon">📭</text>
         <text class="empty-text">{{ searchKeyword ? '没有找到匹配的模板' : '暂无模板' }}</text>
         <text class="empty-hint">{{ searchKeyword ? '试试其他关键词吧' : '快来发布第一个吧！' }}</text>
       </view>
-      <view v-if="hasMore && templates.length > 0" class="load-more">
-        <text v-if="loadingMore">加载中...</text>
-        <text v-else>上拉加载更多</text>
-      </view>
-      <view v-if="!hasMore && templates.length > 0" class="no-more">
-        <text class="no-more-emoji">👟</text>
-        <text class="no-more-text">到底啦！关掉手机出去走走吧 🌤️</text>
-      </view>
-      <view class="scroll-bottom-spacer"></view>
-    </scroll-view>
-
-    <!-- My favorites: fills remaining space, scrolls internally -->
-    <scroll-view
-      v-if="topTab === 'favorites'"
-      class="template-list"
-      scroll-y
-    >
-      <view v-if="favLoading" class="skeleton-list" style="padding: 24rpx 32rpx;">
-        <view v-for="i in 3" :key="i" class="skeleton-card">
-          <view class="skeleton-color-bar"></view>
-          <view class="skeleton-title"></view>
-          <view class="skeleton-tags">
-            <view class="skeleton-tag" v-for="j in 5" :key="j"></view>
-          </view>
-          <view class="skeleton-footer"></view>
-        </view>
-      </view>
-      <view v-else-if="filteredFavTemplates.length === 0" class="empty-favorites">
+      <view v-else class="empty-favorites">
         <text class="empty-fav-icon">⭐</text>
         <text class="empty-fav-text">{{ searchKeyword ? '没有找到匹配的收藏' : '还没有收藏的模板' }}</text>
         <text class="empty-fav-hint">{{ searchKeyword ? '试试其他关键词吧' : '浏览「发现」页面，点击模板后收藏' }}</text>
       </view>
-      <view v-else class="template-cards" style="padding: 24rpx 32rpx;">
-        <view v-for="tpl in filteredFavTemplates" :key="tpl.id" class="template-card" @tap="openTemplate(tpl.id)">
-          <view class="card-color-bar" :style="{ background: getCategoryColor(tpl.category) }"></view>
-          <view class="card-body">
-            <view class="card-title-row">
-              <text class="card-title">{{ tpl.title }}</text>
-              <text v-if="tpl.isPinned" class="pin-badge">📌</text>
-            </view>
-            <text v-if="tpl.description" class="card-desc">{{ tpl.description }}</text>
-            <view class="tag-cloud">
-              <view v-for="(word, idx) in tpl.previewCells.slice(0, 8)" :key="idx" class="tag-pill" :style="{ background: tagColors[idx % tagColors.length] }">
-                <text class="tag-text">{{ word }}</text>
-              </view>
-            </view>
-            <view class="card-footer">
-              <view class="card-meta">
-                <text class="meta-author">{{ tpl.authorName }}</text>
-                <text class="meta-dot">·</text>
-                <text class="meta-size">{{ tpl.gridSize }}×{{ tpl.gridSize }}</text>
-              </view>
-              <view class="card-stats">
-                <view class="stat-item">
-                  <text class="stat-icon">⭐</text>
-                  <text class="stat-count">{{ tpl.favoriteCount || 0 }}</text>
-                  <text class="stat-label">收藏</text>
-                </view>
-                <view class="stat-item">
-                  <text class="stat-icon">👤</text>
-                  <text class="stat-count">{{ tpl.useCount }}</text>
-                  <text class="stat-label">使用</text>
-                </view>
-              </view>
-            </view>
-          </view>
-        </view>
+
+      <view v-if="topTab === 'discover' && hasMore && displayedTemplates.length > 0" class="load-more">
+        <text v-if="loadingMore">加载中...</text>
+        <text v-else>上拉加载更多</text>
       </view>
-      <view v-if="!favLoading && filteredFavTemplates.length > 0" class="no-more">
-        <text class="no-more-emoji">⭐</text>
-        <text class="no-more-text">这就是你收藏的全部模板啦~</text>
+      <view v-if="!isListLoading && displayedTemplates.length > 0 && (topTab === 'favorites' || !hasMore)" class="no-more">
+        <text class="no-more-emoji">{{ topTab === 'favorites' ? '⭐' : '👟' }}</text>
+        <text class="no-more-text">
+          {{ topTab === 'favorites' ? '这就是你收藏的全部模板啦~' : '到底啦！关掉手机出去走走吧 🌤️' }}
+        </text>
       </view>
       <view class="scroll-bottom-spacer"></view>
     </scroll-view>
@@ -244,14 +192,25 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch, computed, onMounted } from 'vue'
-import { onPullDownRefresh } from '@dcloudio/uni-app'
-import { getTemplates, getTemplate, favoriteTemplate, type TemplateListParams } from '../index/api'
-import { useSync } from '../index/useSync'
-import { useBingoBoard } from '../index/useBingoBoard'
-const { createFromTemplate, captureSelection, selectionCurrent, remoteBoardId } = useSync()
-const { boardTitle } = useBingoBoard()
-import type { TemplateListItem, Template, TemplateCategory } from '../../../../shared/types'
+import { ref, watch, computed, onMounted, onUnmounted } from 'vue'
+import {
+  ensureLoggedIn,
+  getTemplate,
+  listTemplates,
+  toggleFavoriteTemplate,
+  useTemplate,
+} from '@/services/api'
+import {
+  MAX_TEMPLATE_LIST_LIMIT,
+  TEMPLATE_CATEGORIES,
+  TEMPLATE_CATEGORY_META,
+} from '../../../../shared/constants'
+import type {
+  Template,
+  TemplateCategory,
+  TemplateListItem,
+  TemplateListParams,
+} from '../../../../shared/types'
 
 const props = withDefaults(defineProps<{ capsuleTop?: number }>(), { capsuleTop: 0 })
 
@@ -259,19 +218,24 @@ const props = withDefaults(defineProps<{ capsuleTop?: number }>(), { capsuleTop:
 const topTab = ref<'discover' | 'favorites'>('discover')
 const favTemplates = ref<TemplateListItem[]>([])
 const favLoading = ref(false)
+let discoverDirty = false
 
 function switchTopTab(tab: 'discover' | 'favorites') {
+  if (topTab.value === tab) return
   topTab.value = tab
-  searchKeyword.value = ''  // Clear search when switching tabs
+  searchKeyword.value = ''
   if (tab === 'favorites') {
-    loadFavorites()
+    void loadFavorites()
+  } else if (discoverDirty) {
+    discoverDirty = false
+    void fetchTemplates(true)
   }
 }
 
 async function loadFavorites() {
   favLoading.value = true
   try {
-    const res = await getTemplates({ favorite: true, limit: 100 })
+    const res = await listTemplates({ favorite: true, limit: MAX_TEMPLATE_LIST_LIMIT })
     favTemplates.value = res.templates
   } catch (err) {
     console.error('加载收藏失败:', err)
@@ -281,19 +245,27 @@ async function loadFavorites() {
 }
 
 // ── Categories & colors ──
-const categories = [
+const CATEGORY_ICONS: Record<TemplateCategory, string> = {
+  creative: '🧠',
+  nicetry: '🎙️',
+  other: '✨',
+}
+
+const categories: Array<{ id: TemplateCategory | null; name: string }> = [
   { id: null, name: '全部' },
-  { id: 'creative', name: '🧠 脑洞大开' },
-  { id: 'nicetry', name: '🎙️ Nice Try' },
+  ...TEMPLATE_CATEGORIES.map((id) => ({
+    id,
+    name: `${CATEGORY_ICONS[id]} ${TEMPLATE_CATEGORY_META[id].label}`,
+  })),
 ]
 
-const categoryColorMap: Record<string, string> = {
-  creative: 'linear-gradient(90deg, #F5A623, #FCCE54)',
-  nicetry: 'linear-gradient(90deg, #E85D75, #F08E9E)',
+function isTemplateCategory(value: string | undefined): value is TemplateCategory {
+  return value !== undefined && value in TEMPLATE_CATEGORY_META
 }
 
 function getCategoryColor(cat?: string): string {
-  return categoryColorMap[cat || 'other'] || categoryColorMap.other
+  const key: TemplateCategory = isTemplateCategory(cat) ? cat : 'other'
+  return TEMPLATE_CATEGORY_META[key].accent
 }
 
 // Random pastel color palette for tag cloud
@@ -303,7 +275,7 @@ const tagColors = [
 ]
 
 // ── State ──
-const currentCategory = ref<string | null>(null)
+const currentCategory = ref<TemplateCategory | null>(null)
 const currentSort = ref<'recommend' | 'newest'>('recommend')
 const searchKeyword = ref('')
 let searchTimer: ReturnType<typeof setTimeout> | null = null
@@ -320,27 +292,34 @@ const showBackToTop = ref(false)
 const scrollTopVal = ref(0)
 let lastScrollTop = 0
 
-// My favorites: local keyword filter
+// My favorites: local category & keyword filter
 const filteredFavTemplates = computed(() => {
   let result = favTemplates.value
-  // Category filter
   if (currentCategory.value) {
-    result = result.filter((t: any) => t.category === currentCategory.value)
+    result = result.filter((t) => t.category === currentCategory.value)
   }
-  // Keyword filter
   const kw = searchKeyword.value.trim().toLowerCase()
   if (kw) {
-    result = result.filter((t: any) =>
-      t.title.toLowerCase().includes(kw) ||
-      (t.description || '').toLowerCase().includes(kw) ||
-      t.previewCells.some((w: string) => w.toLowerCase().includes(kw))
+    result = result.filter(
+      (t) =>
+        t.title.toLowerCase().includes(kw) ||
+        (t.description || '').toLowerCase().includes(kw) ||
+        t.previewCells.some((w) => w.toLowerCase().includes(kw)),
     )
   }
   return result
 })
 
-function onScroll(e: any) {
-  const top = e.detail.scrollTop || 0
+const displayedTemplates = computed(() =>
+  topTab.value === 'discover' ? templates.value : filteredFavTemplates.value,
+)
+
+const isListLoading = computed(() =>
+  topTab.value === 'discover' ? loading.value && templates.value.length === 0 : favLoading.value,
+)
+
+function onScroll(e: { detail?: { scrollTop?: number } }) {
+  const top = e.detail?.scrollTop || 0
   showBackToTop.value = top > 600
   lastScrollTop = top
 }
@@ -354,24 +333,39 @@ function scrollToTop() {
 const selectedTemplate = ref<Template | null>(null)
 
 // ── Search ──
-function onSearchInput(e: any) {
-  const val = e.detail.value || ''
+function extractInputValue(e: unknown): string {
+  if (typeof e === 'object' && e !== null && 'detail' in e) {
+    const detail = (e as { detail: unknown }).detail
+    if (typeof detail === 'object' && detail !== null && 'value' in detail) {
+      const value = (detail as { value: unknown }).value
+      if (typeof value === 'string') return value
+    }
+  }
+  return ''
+}
+
+function onSearchInput(e: unknown) {
+  const val = extractInputValue(e)
   searchKeyword.value = val
-  // debounce 500ms
+  if (topTab.value !== 'discover') return
   if (searchTimer) clearTimeout(searchTimer)
   searchTimer = setTimeout(() => {
-    fetchTemplates(true)
+    void fetchTemplates(true)
   }, 500)
 }
 
 function onSearchConfirm() {
   if (searchTimer) clearTimeout(searchTimer)
-  fetchTemplates(true)
+  if (topTab.value === 'discover') {
+    void fetchTemplates(true)
+  }
 }
 
 function clearSearch() {
   searchKeyword.value = ''
-  fetchTemplates(true)
+  if (topTab.value === 'discover') {
+    void fetchTemplates(true)
+  }
 }
 
 // ── Fetch template list ──
@@ -395,14 +389,14 @@ async function fetchTemplates(reset = false) {
     }
 
     if (currentCategory.value) {
-      params.category = currentCategory.value as TemplateCategory
+      params.category = currentCategory.value
     }
 
     if (searchKeyword.value.trim()) {
       params.keyword = searchKeyword.value.trim()
     }
 
-    const res = await getTemplates(params)
+    const res = await listTemplates(params)
 
     if (reset) {
       templates.value = res.templates
@@ -410,7 +404,8 @@ async function fetchTemplates(reset = false) {
       templates.value.push(...res.templates)
     }
 
-    hasMore.value = res.templates.length >= limit
+    const loadedCount = templates.value.length
+    hasMore.value = res.templates.length > 0 && loadedCount < res.total
   } catch (err) {
     console.error('获取模板列表失败:', err)
     uni.showToast({ title: (err as Error).message || '加载失败', icon: 'none' })
@@ -420,19 +415,19 @@ async function fetchTemplates(reset = false) {
   }
 }
 
-function selectCategory(catId: string | null) {
+function selectCategory(catId: TemplateCategory | null) {
   currentCategory.value = catId
-  // In discover tab: re-fetch from server with category filter
-  // In favorites tab: filter is applied locally via filteredFavTemplates computed
-  if (topTab.value === 'discover') {
-    fetchTemplates(true)
-  }
+}
+
+function onReachBottom() {
+  if (topTab.value !== 'discover') return
+  loadMore()
 }
 
 function loadMore() {
   if (loadingMore.value || !hasMore.value) return
   page.value++
-  fetchTemplates()
+  void fetchTemplates()
 }
 
 // ── Template detail ──
@@ -462,17 +457,17 @@ async function onToggleFavoriteDetail() {
   tpl.favoriteCount += tpl.isFavorite ? 1 : -1
 
   try {
-    const res = await favoriteTemplate(tpl.id)
-    tpl.isFavorite = res.favorite
+    const res = await toggleFavoriteTemplate(tpl.id)
+    tpl.isFavorite = res.isFavorite
     tpl.favoriteCount = res.favoriteCount
     // Sync back to list
-    const listItem = templates.value.find(t => t.id === tpl.id)
+    const listItem = templates.value.find((t) => t.id === tpl.id)
     if (listItem) {
-      listItem.isFavorite = res.favorite
+      listItem.isFavorite = res.isFavorite
       listItem.favoriteCount = res.favoriteCount
     }
-    if (!res.favorite) {
-      favTemplates.value = favTemplates.value.filter(t => t.id !== tpl.id)
+    if (!res.isFavorite) {
+      favTemplates.value = favTemplates.value.filter((t) => t.id !== tpl.id)
     }
   } catch (err) {
     tpl.isFavorite = oldFavorite
@@ -483,14 +478,16 @@ async function onToggleFavoriteDetail() {
 
 async function onUseTemplate() {
   if (!selectedTemplate.value) return
-  const target = captureSelection()
   const templateId = selectedTemplate.value.id
-  const templateWords = selectedTemplate.value.cells.map((c: any) => c.title).filter(Boolean) as string[]
+  const templateTitle = selectedTemplate.value.title
+  const templateWords = selectedTemplate.value.cells
+    .map((c) => c.title)
+    .filter((word): word is string => Boolean(word))
 
   // Prompt for board name
   const now = new Date()
-  const defaultName = `${selectedTemplate.value.title} ${now.getMonth() + 1}/${now.getDate()}`
-  const boardName = await new Promise<string | null>(resolve => {
+  const defaultName = `${templateTitle} ${now.getMonth() + 1}/${now.getDate()}`
+  const boardName = await new Promise<string | null>((resolve) => {
     uni.showModal({
       title: '命名 Bingo 卡',
       editable: true,
@@ -500,20 +497,25 @@ async function onUseTemplate() {
       fail: () => resolve(null),
     })
   })
-  if (!boardName || !selectionCurrent(target)) return
+  if (!boardName) return
+
+  const loggedIn = await ensureLoggedIn()
+  if (!loggedIn) {
+    uni.showToast({ title: '请先登录', icon: 'none' })
+    return
+  }
 
   try {
-    const oldTitle = boardTitle.value
-    const oldBoardId = remoteBoardId.value
     uni.showLoading({ title: '创建中...' })
-    const created = await createFromTemplate(templateId, boardName)
+    const created = await useTemplate(templateId, boardName)
     uni.hideLoading()
-    if (!created) throw new Error('创建未完成，原卡片已保留')
 
     closeDetail()
     uni.$emit('template-applied', {
-      oldTitle,
-      oldBoardId,
+      boardId: created.id,
+      title: created.title,
+      oldTitle: '',
+      oldBoardId: null,
       templateWords,
     })
 
@@ -526,18 +528,20 @@ async function onUseTemplate() {
 }
 
 watch([currentCategory, currentSort], () => {
-  fetchTemplates(true)
+  if (topTab.value === 'discover') {
+    void fetchTemplates(true)
+  } else {
+    discoverDirty = true
+  }
 })
 
 onMounted(() => {
-  fetchTemplates(true)
+  void fetchTemplates(true)
 })
 
-onPullDownRefresh(async () => {
-  await fetchTemplates(true)
-  uni.stopPullDownRefresh()
+onUnmounted(() => {
+  if (searchTimer) clearTimeout(searchTimer)
 })
-
 </script>
 
 <style scoped>
