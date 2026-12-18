@@ -8,6 +8,7 @@
     "build": "tsc",
     "postbuild": "mkdir -p dist/server/src/db/migrations && cp src/db/schema.sql dist/server/src/db/ && cp src/db/migrations/*.sql dist/server/src/db/migrations/",
     "start": "node dist/server/src/index.js",
+    "type-check": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest"
   },

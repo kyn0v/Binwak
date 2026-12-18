@@ -31,7 +31,10 @@ test('PR checks cover deployment, scripts, workflows and runtime changes', () =>
     for (const glob of ['scripts/**', '.github/workflows/**', 'package.json', '.nvmrc']) {
       assert.ok(pr.includes(`'${glob}'`), `${file} checks ${glob} PRs`)
     }
-    if (file === 'server') assert.ok(pr.includes("'deploy/**'"))
+    if (file === 'server') {
+      assert.ok(pr.includes("'deploy/**'"))
+      assert.ok(pr.includes("'.github/actions/**'"))
+    }
     assert.ok(pr.includes("'tools/wechat-upload/**'"), `${file} checks upload tool PRs`)
     assert.doesNotMatch(workflow, /node-version:\s*['"]?20/)
     assert.match(workflow, /node-version-file: '\.nvmrc'/)
@@ -168,3 +171,36 @@ for (const installStatus of [0, 47]) {
     assert.equal(fs.readFileSync(path.join(client, 'package-lock.json'), 'utf8'), originalLock)
   })
 }
+
+test('workflows never cancel in-flight push deployments', () => {
+  for (const file of ['server', 'client']) {
+    const workflow = read(`.github/workflows/${file}.yml`)
+    const concurrency = workflow.split('concurrency:')[1].split('jobs:')[0]
+    assert.doesNotMatch(concurrency, /cancel-in-progress:\s*true\b/, `${file} must not unconditionally cancel push runs`)
+    assert.match(concurrency, /cancel-in-progress:\s*\$\{\{\s*github\.event_name\s*!=\s*'push'\s*\}\}/)
+  }
+})
+
+test('nginx configs allow image uploads and remove stale unauthenticated uploads alias', () => {
+  for (const config of ['deploy/nginx-https.conf', 'deploy/nginx-ip.conf']) {
+    const text = read(config)
+    assert.match(text, /^\s*client_max_body_size\s+12m;/m, `${config} sets client_max_body_size`)
+    assert.doesNotMatch(text, /\/path\/to\/app\/server\/uploads\//, `${config} must not contain stale uploads alias`)
+    assert.doesNotMatch(text, /location\s+\/uploads\//, `${config} must not expose static /uploads/ alias`)
+  }
+  const httpsConf = read('deploy/nginx-https.conf')
+  assert.doesNotMatch(httpsConf, /listen\s+443\s+ssl\s+http2;/)
+  assert.match(httpsConf, /^\s*http2\s+on;/m)
+})
+
+test('setup-ssh action passes secrets via env and defaults empty port to 22', () => {
+  const action = read('.github/actions/setup-ssh/action.yml')
+  const runSection = action.split(/\brun:\s*\|/)[1]
+  assert.ok(runSection, 'setup-ssh action has a run block')
+  assert.doesNotMatch(runSection, /\$\{\{\s*inputs\.private-key\s*\}\}/)
+  assert.doesNotMatch(runSection, /\$\{\{\s*inputs\./)
+  assert.match(action, /SSH_PRIVATE_KEY:\s*\$\{\{\s*inputs\.private-key\s*\}\}/)
+  assert.match(action, /SSH_HOST:\s*\$\{\{\s*inputs\.host\s*\}\}/)
+  assert.match(action, /SSH_PORT:\s*\$\{\{\s*inputs\.port\s*\}\}/)
+  assert.match(runSection, /PORT="\$\{SSH_PORT:-22\}"/)
+})

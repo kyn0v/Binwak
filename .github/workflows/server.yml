@@ -19,13 +19,14 @@ on:
       - 'deploy/**'
       - 'scripts/**'
       - '.github/workflows/**'
+      - '.github/actions/**'
       - 'package.json'
       - '.nvmrc'
   workflow_dispatch:
 
 concurrency:
   group: server-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   build:
