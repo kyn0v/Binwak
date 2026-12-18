@@ -40,3 +40,11 @@ export {
   type BoardStore,
   type CreateBoardStoreOptions,
 } from './boardStore'
+
+export {
+  resetAppStore,
+  useAppStore,
+  type AppStore,
+  type CreateNewBoardOptions,
+  type P2PShareSnapshotResult,
+} from './appStore'

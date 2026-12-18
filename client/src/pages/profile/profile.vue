@@ -23,28 +23,38 @@
           <text class="menu-label">我的Bingo卡</text>
           <text class="menu-arrow">›</text>
         </view>
-        <view v-if="ENABLE_TEMPLATE_PUBLISHING" class="menu-row" @tap="goToMyTemplates">
+        <view v-if="ENABLE_PLAZA" class="menu-row" @tap="goToMyTemplates">
           <text class="menu-icon">📦</text>
           <text class="menu-label">我发布的模板</text>
           <text class="menu-value">{{ myTemplateCount }}</text>
-          <text class="menu-arrow">›</text>
-        </view>
-        <view class="menu-row" @tap="openWordBank">
-          <text class="menu-icon">📖</text>
-          <text class="menu-label">词库管理</text>
-          <text class="menu-value">{{ wordBankCount }} 词</text>
           <text class="menu-arrow">›</text>
         </view>
       </view>
     </view>
 
     <view class="menu-section">
-      <view class="section-title">设置</view>
+      <view class="section-title">账号与同步</view>
       <view class="menu-list">
-        <view class="menu-row" @tap="toggleImageMode">
-          <text class="menu-icon">📷</text>
-          <text class="menu-label">图片存储</text>
-          <text class="menu-value">{{ imageMode === 'cloud' ? '云端（持久）' : '本地（临时）' }}</text>
+        <view class="menu-row menu-row-static">
+          <text class="menu-icon">☁️</text>
+          <text class="menu-label">照片与数据同步</text>
+          <text class="menu-value menu-value-plain">离线暂存 · 自动上云</text>
+        </view>
+        <view v-if="loggedIn" class="menu-row" @tap="onRelogin">
+          <text class="menu-icon">🔄</text>
+          <text class="menu-label">重新登录</text>
+          <text class="menu-value">{{ authBusy ? '处理中…' : '已登录' }}</text>
+          <text class="menu-arrow">›</text>
+        </view>
+        <view v-if="loggedIn" class="menu-row" @tap="onLogout">
+          <text class="menu-icon">🚪</text>
+          <text class="menu-label menu-label-danger">退出登录</text>
+          <text class="menu-arrow">›</text>
+        </view>
+        <view v-else class="menu-row" @tap="onRelogin">
+          <text class="menu-icon">🔑</text>
+          <text class="menu-label">登录账号</text>
+          <text class="menu-value">{{ authBusy ? '登录中…' : '未登录' }}</text>
           <text class="menu-arrow">›</text>
         </view>
       </view>
@@ -97,31 +107,48 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
-import { onShow } from '@dcloudio/uni-app'
-import { getBoards, getMyTemplates, getProfile, updateNickname } from '../index/api'
-import { useWordBank } from '../index/useWordBank'
-import { usePhotoPreference } from '../index/usePhotoPreference'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
+import {
+  ensureLoggedIn,
+  getAccessToken,
+  getProfile,
+  listBoards,
+  listMyTemplates,
+  logout,
+  onAuthChange,
+  updateProfile,
+} from '@/services/api'
+import { getPlatform } from '@/platform'
 import { STORAGE_KEYS } from '@/config/storageKeys'
-import { ENABLE_TEMPLATE_PUBLISHING } from '@/config/features'
-import { safeGet, safeSet } from '@/utils/safeStorage'
+import { ENABLE_PLAZA } from '@/config/features'
 
 const props = withDefaults(defineProps<{ capsuleTop?: number }>(), { capsuleTop: 0 })
 
-const { wordBank } = useWordBank()
+const NICKNAME_KEY = STORAGE_KEYS.NICKNAME
 
 const nickname = ref('')
-const NICKNAME_KEY = STORAGE_KEYS.NICKNAME
 const displayName = computed(() => nickname.value || 'Bingo 玩家')
+const loggedIn = ref(Boolean(getAccessToken()))
+const authBusy = ref(false)
 
 const boardCount = ref(0)
 const myTemplateCount = ref(0)
-const { imageMode, capturePreference, hydratePreference, setImageMode } = usePhotoPreference()
 
-const wordBankCount = computed(() => wordBank.value.length)
+function readCachedNickname(): string {
+  try {
+    const val = getPlatform().storage.get<unknown>(NICKNAME_KEY)
+    return typeof val === 'string' ? val : ''
+  } catch {
+    return ''
+  }
+}
 
-function openWordBank() {
-  uni.navigateTo({ url: '/pages/wordbank/wordbank' })
+function writeCachedNickname(value: string): void {
+  try {
+    getPlatform().storage.set(NICKNAME_KEY, value)
+  } catch {
+    // Non-fatal on storage quota failure
+  }
 }
 
 function goToBoards() {
@@ -136,36 +163,17 @@ function goToFeedback() {
   uni.navigateTo({ url: '/pages/feedback/feedback' })
 }
 
-function toggleImageMode() {
-  let target: ReturnType<typeof capturePreference>
-  try { target = capturePreference() } catch (error) {
-    uni.showToast({ title: error instanceof Error ? error.message : '照片偏好无法读取', icon: 'none' })
+async function fetchTemplateCount() {
+  if (!ENABLE_PLAZA || !getAccessToken()) {
+    myTemplateCount.value = 0
     return
   }
-  const items = ['本地（仅此设备）', '云端']
-  uni.showActionSheet({
-    itemList: items,
-    success: async ({ tapIndex }) => {
-      const newMode = tapIndex === 0 ? 'local' : 'cloud'
-      try {
-        if (!await setImageMode(newMode, target)) return
-      } catch (err) {
-        uni.showToast({ title: (err as Error).message || '切换失败，请重试', icon: 'none' })
-        return
-      }
-      const msg = newMode === 'local'
-        ? '已切换为本地，图片仅存设备上'
-        : '已切换为云端，新照片将上传到服务器'
-      uni.showToast({ title: msg, icon: 'none', duration: 2000 })
-    },
-  })
-}
-
-async function fetchTemplateCount() {
   try {
-    const res = await getMyTemplates()
+    const res = await listMyTemplates()
     myTemplateCount.value = res.total ?? res.templates.length
-  } catch (_) { /* ignore */ }
+  } catch {
+    /* ignore */
+  }
 }
 
 const showAboutModal = ref(false)
@@ -193,8 +201,12 @@ function onCreditTap() {
 }
 
 async function fetchStats() {
+  if (!getAccessToken()) {
+    boardCount.value = 0
+    return
+  }
   try {
-    const boards = await getBoards()
+    const boards = await listBoards()
     boardCount.value = boards.length
   } catch (err) {
     console.error('获取统计失败:', err)
@@ -203,18 +215,61 @@ async function fetchStats() {
 
 async function fetchProfile() {
   // Read from local cache first to avoid flicker
-  const cached = safeGet<string>(NICKNAME_KEY)
+  const cached = readCachedNickname()
   if (cached) nickname.value = cached
 
+  if (!getAccessToken()) return
+
   try {
-    const target = capturePreference()
     const profile = await getProfile()
     nickname.value = profile.nickname || ''
-    safeSet(NICKNAME_KEY, nickname.value)
-    hydratePreference(profile, target)
+    writeCachedNickname(nickname.value)
   } catch (err) {
     console.warn('获取用户信息失败:', err)
   }
+}
+
+async function refreshAll() {
+  loggedIn.value = Boolean(getAccessToken())
+  await Promise.all([fetchProfile(), fetchStats(), fetchTemplateCount()])
+}
+
+async function onRelogin() {
+  if (authBusy.value) return
+  authBusy.value = true
+  const wasLoggedIn = loggedIn.value
+  try {
+    if (wasLoggedIn) {
+      logout()
+    }
+    const ok = await ensureLoggedIn()
+    loggedIn.value = Boolean(getAccessToken())
+    if (ok) {
+      await refreshAll()
+      uni.showToast({ title: wasLoggedIn ? '已重新登录' : '登录成功', icon: 'success' })
+    } else {
+      uni.showToast({ title: '登录失败，请检查网络后重试', icon: 'none' })
+    }
+  } finally {
+    authBusy.value = false
+  }
+}
+
+function onLogout() {
+  if (authBusy.value) return
+  uni.showModal({
+    title: '退出登录',
+    content: '退出后将清除当前账号会话，本地暂存仍可离线浏览，随时可重新登录。',
+    confirmColor: '#e53935',
+    success: (res) => {
+      if (!res.confirm) return
+      logout()
+      loggedIn.value = false
+      boardCount.value = 0
+      myTemplateCount.value = 0
+      uni.showToast({ title: '已退出登录', icon: 'none' })
+    },
+  })
 }
 
 function onEditNickname() {
@@ -233,9 +288,18 @@ function onEditNickname() {
           return
         }
         try {
-          const profile = await updateNickname(trimmed)
-          nickname.value = profile.nickname
-          safeSet(NICKNAME_KEY, nickname.value)
+          if (!getAccessToken()) {
+            const ok = await ensureLoggedIn()
+            if (!ok) {
+              nickname.value = trimmed
+              writeCachedNickname(trimmed)
+              uni.showToast({ title: '当前离线，已保存在本地', icon: 'none' })
+              return
+            }
+          }
+          const profile = await updateProfile({ nickname: trimmed })
+          nickname.value = profile.nickname || trimmed
+          writeCachedNickname(nickname.value)
           uni.showToast({ title: '已更新', icon: 'success' })
         } catch (err) {
           console.error('更新昵称失败:', err)
@@ -247,10 +311,16 @@ function onEditNickname() {
   // #endif
 }
 
+const stopAuthListener = onAuthChange(() => {
+  loggedIn.value = Boolean(getAccessToken())
+})
+
 onMounted(() => {
-  fetchStats()
-  fetchTemplateCount()
-  fetchProfile()
+  void refreshAll()
+})
+
+onUnmounted(() => {
+  stopAuthListener()
 })
 </script>
 
@@ -352,6 +422,10 @@ onMounted(() => {
   background: rgba(245, 245, 245, 0.8);
 }
 
+.menu-row-static:active {
+  background: transparent;
+}
+
 .menu-icon {
   font-size: 36rpx;
   margin-right: 20rpx;
@@ -363,10 +437,19 @@ onMounted(() => {
   color: #333;
 }
 
+.menu-label-danger {
+  color: #e53935;
+}
+
 .menu-value {
   font-size: 28rpx;
   color: #888;
   margin-right: 12rpx;
+}
+
+.menu-value-plain {
+  margin-right: 0;
+  font-size: 26rpx;
 }
 
 .menu-arrow {
@@ -513,34 +596,6 @@ onMounted(() => {
   text-decoration: underline;
 }
 
-/* Modal overlay */
-.modal-overlay {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: rgba(0, 0, 0, 0.5);
-  display: flex;
-  align-items: flex-end;
-  z-index: 1000;
-}
-
-.modal-overlay.modal-centered {
-  align-items: center;
-  justify-content: center;
-}
-
-.modal-card {
-  width: 100%;
-  max-height: 70vh;
-  background: rgba(255, 255, 255, 0.8);
-  border-radius: 32rpx 32rpx 0 0;
-  display: flex;
-  flex-direction: column;
-  animation: slideUp 0.3s ease;
-}
-
 @keyframes slideUp {
   from {
     transform: translateY(100%);
@@ -548,213 +603,5 @@ onMounted(() => {
   to {
     transform: translateY(0);
   }
-}
-
-.modal-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 32rpx;
-  border-bottom: 1rpx solid #eee;
-}
-
-.modal-title {
-  font-size: 32rpx;
-  font-weight: 600;
-  color: #333;
-}
-
-.modal-close {
-  width: 56rpx;
-  height: 56rpx;
-  border-radius: 50%;
-  background: #f5f5f5;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 28rpx;
-  color: #666;
-}
-
-.modal-body {
-  flex: 1;
-  padding: 24rpx;
-  min-height: 300rpx;
-}
-
-.loading-state,
-.empty-state {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 60rpx;
-  color: #888;
-}
-
-.empty-icon {
-  font-size: 64rpx;
-  margin-bottom: 16rpx;
-}
-
-.empty-text {
-  font-size: 30rpx;
-  color: #666;
-}
-
-.empty-hint {
-  font-size: 26rpx;
-  color: #999;
-  margin-top: 8rpx;
-}
-
-.template-list {
-  display: flex;
-  flex-direction: column;
-  gap: 16rpx;
-}
-
-.template-row {
-  display: flex;
-  align-items: center;
-  padding: 20rpx;
-  background: rgba(245, 245, 245, 0.8);
-  border-radius: 12rpx;
-}
-
-.template-info {
-  flex: 1;
-}
-
-.template-title {
-  font-size: 28rpx;
-  font-weight: 500;
-  color: #333;
-  display: block;
-}
-
-.template-meta {
-  font-size: 24rpx;
-  color: #888;
-  margin-top: 4rpx;
-  display: block;
-}
-
-.template-actions {
-  margin-left: 16rpx;
-}
-
-.action-delete {
-  font-size: 26rpx;
-  color: #e53935;
-  padding: 8rpx 16rpx;
-}
-
-.action-edit {
-  font-size: 26rpx;
-  color: #667eea;
-  padding: 8rpx 16rpx;
-}
-
-/* Word bank styles */
-.word-bank-add {
-  display: flex;
-  align-items: center;
-  gap: 12rpx;
-  padding: 16rpx 24rpx;
-  border-bottom: 1rpx solid #f0f0f0;
-}
-
-.word-input {
-  flex: 1;
-  height: 72rpx;
-  background: #f5f5f5;
-  border-radius: 36rpx;
-  padding: 0 24rpx;
-  font-size: 28rpx;
-}
-
-.add-btn {
-  width: 72rpx;
-  height: 72rpx;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #fff;
-  font-size: 40rpx;
-  font-weight: 300;
-}
-
-.word-list {
-  display: flex;
-  flex-direction: column;
-}
-
-.word-row {
-  display: flex;
-  align-items: center;
-  padding: 20rpx 0;
-  border-bottom: 1rpx solid #f0f0f0;
-  box-sizing: border-box;
-  overflow: hidden;
-}
-
-.word-row:last-child {
-  border-bottom: none;
-}
-
-.word-text {
-  flex: 1;
-  min-width: 0;
-  font-size: 28rpx;
-  color: #333;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.word-actions {
-  display: flex;
-  flex-shrink: 0;
-  gap: 8rpx;
-}
-
-/* Edit word modal */
-.edit-word-card {
-  width: 80%;
-  background: rgba(255, 255, 255, 0.8);
-  border-radius: 24rpx;
-  padding: 32rpx;
-  display: flex;
-  flex-direction: column;
-  gap: 24rpx;
-}
-
-.edit-title {
-  font-size: 32rpx;
-  font-weight: 600;
-  color: #333;
-  text-align: center;
-}
-
-.edit-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 24rpx;
-}
-
-.edit-cancel {
-  font-size: 28rpx;
-  color: #888;
-  padding: 12rpx 24rpx;
-}
-
-.edit-save {
-  font-size: 28rpx;
-  color: #667eea;
-  font-weight: 600;
-  padding: 12rpx 24rpx;
 }
 </style>

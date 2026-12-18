@@ -1,2582 +1,620 @@
 <template>
-  <view class="page" :class="{ 'page-edit-mode': isEditMode }" :style="[getThemeStyle(), pageStyle]" @tap="onPageTap">
+  <view class="page" :style="[getThemeStyle(), pageStyle]">
     <view class="header" :style="headerStyle">
-      <!-- Row 1: app title (right side kept clear for the WeChat capsule) -->
-      <view class="header-top">
-        <view class="title-group">
-          <text class="title-art">Binwak🚶</text>
-        </view>
-      </view>
+      <view class="header-top"><text class="title-art">Binwak🚶</text></view>
 
-      <!-- Row 2: subtitle (left) + edit-mode badge (right) -->
       <view class="header-row header-subtitle-row">
         <text class="title-subtitle">「Citywalk Bingo!」</text>
         <text v-if="isEditMode" class="edit-mode-badge">编辑中…</text>
       </view>
 
-      <!-- Row 3: board switcher (left) + illustration-mode toggle (right) -->
       <view class="header-row header-controls-row">
-        <view class="board-name-row" @tap.stop="openBoardSwitcher">
-          <text class="board-name">{{ boardTitle }}</text>
-          <text class="board-name-arrow" :class="{ 'arrow-up': showBoardSwitcher }">▾</text>
-          <view v-if="offlineReason || lastSyncError" class="offline-badge" @tap.stop="showOfflineDetail">
-            <text class="offline-icon">⚡</text>
-            <text class="offline-text">{{ lastSyncError ? '待同步' : '离线' }}</text>
+        <view class="board-controls-left">
+          <view class="board-title-pill" @tap="goToBoards">
+            <text class="board-title-text">{{ boardTitle }}</text>
+            <text class="board-title-arrow">›</text>
           </view>
-          <!-- Board switcher dropdown -->
-          <view v-if="showBoardSwitcher" class="board-dropdown" @tap.stop>
-            <view class="dropdown-board-item dropdown-action dropdown-action-manage" @tap.stop="goToBoards">
-              <text class="dropdown-action-text dropdown-action-text-strong">管理全部卡片 →</text>
-            </view>
-            <!-- create card (replaces 新建Bingo卡; reuses the size picker) -->
-            <view class="dropdown-create-row">
-              <view class="dropdown-board-item dropdown-create dropdown-action-top" @tap.stop="toggleSizePicker">
-                <text class="dropdown-create-text">创建卡片</text>
-                <text class="size-label">{{ gridSize }}×{{ gridSize }}</text>
-              </view>
-              <view v-if="showSizePicker" class="size-picker">
-                <view
-                  v-for="s in gridSizeOptions"
-                  :key="s"
-                  class="size-option"
-                  :class="{ 'size-active': s === gridSize }"
-                  @tap.stop="onCreateWithSize(s)"
-                >
-                  <text>{{ s }}×{{ s }}</text>
-                </view>
-              </view>
-            </view>
-            <view v-if="recoveryAvailable" class="dropdown-board-item dropdown-action" @tap.stop="onRecoverLocal">
-              <text class="dropdown-action-text">恢复旧版本地卡片</text>
-            </view>
-            <view class="dropdown-board-item dropdown-action" @tap.stop="copyLocalBackup">
-              <text class="dropdown-action-text">复制恢复信息（不含照片）</text>
-            </view>
-            <!-- card actions -->
-            <view class="dropdown-board-item dropdown-action dropdown-action-top" @tap.stop="onManualEdit">
-              <text class="dropdown-action-text">编辑卡片</text>
-            </view>
-            <view class="dropdown-board-item dropdown-action" @tap.stop="onPreviewCard">
-              <text class="dropdown-action-text">预览卡片</text>
-            </view>
-            <view class="dropdown-board-item dropdown-action" @tap.stop="onOpenSharePanel">
-              <text class="dropdown-action-text">分享/应用Bingo码</text>
-            </view>
-            <view v-if="ENABLE_TEMPLATE_PUBLISHING" class="dropdown-board-item dropdown-action" :class="{ 'dropdown-action-disabled': !!currentPublishedTemplateId }" @tap.stop="onOpenPublishPanel">
-              <text class="dropdown-action-text">{{ currentPublishedTemplateId ? '已发布 📤' : '发布到广场' }}</text>
-            </view>
+          <view v-if="showSyncPill" class="sync-pill" :class="{ 'sync-pill-error': Boolean(appStore.lastSyncError.value) }" @tap="onTapSyncPill">
+            <text class="sync-pill-text">{{ syncPillLabel }}</text>
           </view>
         </view>
-        <view v-if="!isEditMode" class="mode-switch-row" @tap.stop="toggleIllustMode">
-          <text class="mode-switch-label">{{ isIllustMode ? '插画模式' : '文本模式' }}</text>
-          <view class="ios-switch" :class="{ 'ios-switch-on': isIllustMode }">
-            <view class="ios-switch-thumb"></view>
-          </view>
+        <view v-if="appStore.activeBoard.value" class="edit-toggle-btn" :class="{ 'edit-toggle-active': isEditMode }" @tap="isEditMode = !isEditMode">
+          <text class="edit-toggle-text">{{ isEditMode ? '完成' : '编辑' }}</text>
         </view>
       </view>
 
-      <!-- Row 4: cell-completion progress + status -->
-      <view v-if="!isEditMode && totalCount > 0" class="progress-row">
-        <text class="progress-label"><text class="progress-current">{{ completedCount }}</text>/{{ progressTarget }}</text>
-        <view class="progress-track">
-          <view class="progress-fill" :style="{ width: progressPercent + '%' }"></view>
+      <view v-if="isEditMode && appStore.activeBoard.value" class="edit-toolbar">
+        <view class="edit-toolbar-row">
+          <view class="tool-chip tool-chip-accent" @tap="onFillEmptyCells"><text class="tool-chip-text">🎲 随机填满空格</text></view>
+          <view class="tool-chip" @tap="onRenameBoard"><text class="tool-chip-text">重命名</text></view>
+          <view class="tool-chip tool-chip-danger" @tap="onResetBoard"><text class="tool-chip-danger-text">重置进度</text></view>
         </view>
-        <text class="progress-status" :class="{ 'progress-status-done': bingoJustCompleted }">{{ bingoJustCompleted ? `已完成 ×${bingoLineCount} 🏆` : '进行中' }}</text>
+        <view class="edit-toolbar-row">
+          <view class="size-switcher">
+            <view
+              v-for="size in GRID_SIZE_OPTIONS"
+              :key="size"
+              class="size-chip"
+              :class="{ 'size-chip-active': size === gridSize, 'size-chip-disabled': resizing }"
+              @tap="onSwitchGridSize(size)"
+            >
+              <text class="size-chip-text">{{ size }}×{{ size }}</text>
+            </view>
+          </view>
+          <view class="tool-chip tool-chip-done" @tap="isEditMode = false"><text class="tool-chip-done-text">完成编辑</text></view>
+        </view>
+      </view>
+
+      <view v-if="!isEditMode && totalCount > 0" class="progress-row">
+        <text class="progress-label"><text class="progress-current">{{ completedCount }}</text>/{{ totalCount }}</text>
+        <view class="progress-track"><view class="progress-fill" :style="{ width: progressPercent + '%' }"></view></view>
+        <text class="progress-status" :class="{ 'progress-status-done': bingoLineCount > 0 }">
+          {{ bingoLineCount > 0 ? `已完成 ×${bingoLineCount} 🏆` : '进行中' }}
+        </text>
       </view>
     </view>
 
     <view class="grid-area">
-    <view class="grid" :style="gridStyle">
-      <!-- skeleton shimmer during initial load -->
-      <template v-if="isLoading">
-        <view v-for="n in gridSize * gridSize" :key="`sk-${n}`" class="cell">
-          <view class="cell-frame skeleton-cell">
-            <view class="skeleton-shimmer"></view>
-          </view>
-        </view>
-      </template>
-      <!-- real cells -->
-      <template v-else>
-      <view
-        v-for="(cell, idx) in cells"
-        :key="cell.id"
-        class="cell"
-        :id="`cell-${idx}`"
-        @tap="handleCellTap(idx)"
-      >
-        <view class="cell-frame" :class="{ 'cell-completed': cell.completed && !isEditMode && cell.imagePath }">
-          <view class="cell-media">
-            <image
-              v-if="cell.imagePath && !isEditMode"
-              :src="cell.imagePath"
-              class="cell-photo"
-              mode="aspectFill"
-            />
-            <view
-              v-else-if="cell.illustrationPath && isIllustMode && !isEditMode"
-              class="cell-illust-fit"
-              :class="{ 'cell-illust-grayscale': !cell.completed }"
-            >
-              <image :src="cell.illustrationPath" class="cell-illust-img" mode="aspectFit" />
-            </view>
-            <view v-else class="cell-placeholder">
-              <text class="cell-text">{{ cell.title || '待设置' }}</text>
-            </view>
-          </view>
-          <view class="cell-border" :class="{ 'cell-border-edit': isEditMode }"></view>
-          <view v-if="cell.imagePath && cell.title && !isEditMode" class="cell-label cell-label-photo">
-            <text class="cell-label-text">{{ cell.title }}</text>
-          </view>
-          <view v-else-if="cell.illustrationPath && isIllustMode && cell.title && !isEditMode" class="cell-label cell-label-illust">
-            <text class="cell-label-text cell-label-text-illust">{{ cell.title }}</text>
-          </view>
-          <view v-if="cell.completed && !isEditMode && !cell.imagePath" class="cell-check">
-            <text class="cell-check-icon">✓</text>
-          </view>
+      <view v-if="!isLoading && !appStore.activeBoard.value" class="empty-board">
+        <text class="empty-board-title">还没有 Bingo 卡片</text>
+        <text class="empty-board-sub">创建一张新卡片，开启今天的城市漫步</text>
+        <view class="empty-create-btn" @tap="onCreateFirstBoard">
+          <text class="empty-create-text">{{ creatingBoard ? '创建中…' : '创建我的第一张卡片' }}</text>
         </view>
       </view>
-      </template>
-    </view>
-    </view>
 
-    <!-- Sticky bottom action bar in edit mode -->
-    <view v-if="isEditMode" class="edit-bottom-bar">
-      <view class="edit-bar-btn ghost-style" @tap="cancelEditMode">← 返回</view>
-      <view class="edit-bar-btn primary-style" @tap="exitEditMode">✅ 完成编辑</view>
-    </view>
-
-    <!-- Word picker in edit mode -->
-    <view v-if="showWordPicker" class="word-picker-overlay" @tap.stop @touchmove.stop.prevent>
-      <view class="overlay-backdrop" @tap="closeWordPicker"></view>
-      <view class="word-picker-panel" @tap.stop>
-        <view class="panel-header">
-          <text class="panel-title">选择词语</text>
-          <view class="close-icon" @tap="closeWordPicker">✕</view>
-        </view>
-        <input v-model="wordSearch" class="word-search" placeholder="搜索词库" />
-        <view class="picker-add">
-          <textarea v-model="pickerNewWord" class="bank-input bank-textarea" maxlength="30" placeholder="添加新词并选择" :auto-height="true" />
-          <view class="add-icon" @tap="addAndAssignWord">+</view>
-        </view>
-        <scroll-view scroll-y class="word-picker-list" @touchmove.stop>
-          <view
-            v-for="(word, idx) in filteredWordBank"
-            :key="`picker-${word}-${idx}`"
-            class="word-picker-item"
-            @click="assignWordToTarget(word)"
-          >
-            <text>{{ word }}</text>
+      <view v-else class="grid" :style="gridStyle">
+        <template v-if="isLoading">
+          <view v-for="n in gridSize * gridSize" :key="`sk-${n}`" class="cell">
+            <view class="cell-frame skeleton-cell"><view class="skeleton-shimmer"></view></view>
           </view>
-        </scroll-view>
+        </template>
+
+        <template v-else>
+          <view v-for="cell in displayCells" :key="cell.position" class="cell" :id="`cell-${cell.position}`" @tap="handleCellTap(cell.position)">
+            <view class="cell-frame" :class="{ 'cell-completed': cell.completed && !isEditMode && Boolean(cellPhotoSrc(cell)) }">
+              <view class="cell-media">
+                <image v-if="cellPhotoSrc(cell) && !isEditMode" :src="cellPhotoSrc(cell)" class="cell-photo" mode="aspectFill" />
+                <view v-else-if="cell.illustrationUrl && !isEditMode" class="cell-illust-fit" :class="{ 'cell-illust-grayscale': !cell.completed }">
+                  <image :src="cell.illustrationUrl" class="cell-illust-img" mode="aspectFit" />
+                </view>
+                <view v-else class="cell-placeholder"><text class="cell-text">{{ cell.title || '待设置' }}</text></view>
+              </view>
+
+              <view class="cell-border" :class="{ 'cell-border-edit': isEditMode }"></view>
+
+              <view v-if="cellPhotoSrc(cell) && cell.title && !isEditMode" class="cell-label cell-label-photo">
+                <text class="cell-label-text">{{ cell.title }}</text>
+              </view>
+              <view v-else-if="cell.illustrationUrl && cell.title && !isEditMode" class="cell-label cell-label-illust">
+                <text class="cell-label-text cell-label-text-illust">{{ cell.title }}</text>
+              </view>
+
+              <view v-if="(cell.note || cell.locationName) && !isEditMode" class="cell-meta-dot"></view>
+              <view v-if="cell.completed && !isEditMode && !cellPhotoSrc(cell)" class="cell-check"><text class="cell-check-icon">✓</text></view>
+            </view>
+          </view>
+        </template>
       </view>
     </view>
+
+    <view v-if="!isLoading && !isEditMode && appStore.activeBoard.value" class="bottom-bar">
+      <view class="bottom-btn bottom-btn-secondary" @tap="openExportModal">
+        <text class="bottom-btn-secondary-text">导出拍立得</text>
+      </view>
+      <button class="bottom-btn bottom-btn-primary" open-type="share">转发给朋友</button>
+    </view>
+
+    <CellCheckinModal
+      :visible="checkinPosition !== null"
+      :cell="selectedCheckinCell"
+      :busy="checkinBusy"
+      @close="checkinPosition = null"
+      @capture-photo="onCaptureCellPhoto"
+      @toggle-tick="onToggleCellTick"
+      @save-note="onSaveCellNote"
+      @unmark="onUnmarkCell"
+    />
+
+    <CellEditModal
+      :visible="editPosition !== null"
+      :cell="selectedEditCell"
+      :uploading-artwork="uploadingArtwork"
+      @close="editPosition = null"
+      @save="onSaveCellTitle"
+      @upload-artwork="onUploadCellArtwork"
+      @clear-artwork="onClearCellArtwork"
+    />
+
+    <PolaroidExportModal
+      :visible="exportModalVisible"
+      :preview-image-path="previewImagePath"
+      :rendering="exportRendering"
+      :show-brand-badge="appStore.showPolaroidBadge.value"
+      :saving="savingToAlbum"
+      @close="closeExportModal"
+      @toggle-badge="onTogglePolaroidBadge"
+      @save="onSavePolaroid"
+    />
+
+    <ShareTemplatePreviewModal
+      :template-id="props.shareTemplateId"
+      @close="emit('clear-share-template')"
+      @imported="onSharedTemplateImported"
+    />
 
     <BingoCelebration
       :show="showBingo"
       :is-all-done="isAllDone"
       :bingo-line-count="bingoLineCount"
-      :current-published-template-id="currentPublishedTemplateId"
-      @dismiss="dismissBingo"
-      @preview="onBingoPreview"
-      @share="onBingoShare"
-      @publish="onBingoPublish"
+      :current-published-template-id="null"
+      @dismiss="showBingo = false"
+      @preview="onBingoExport"
+      @share="onBingoExport"
     />
 
     <MilestoneToast :toast="milestoneToast" :exiting="milestoneExiting" />
-
-    <!-- Photo privacy notice modal -->
-    <view v-if="showPhotoNotice" class="word-editor-overlay" @tap.stop>
-      <view class="overlay-backdrop" @tap="cancelPhotoNotice"></view>
-      <view class="photo-notice-panel" @tap.stop>
-        <view class="photo-notice-icon">📷</view>
-        <view class="photo-notice-title">照片提示</view>
-        <view class="photo-notice-content">
-          打卡照片仅你可见，不会公开展示。请勿上传包含敏感信息的照片。
-        </view>
-        <view class="photo-notice-checkbox" @tap="photoNoticeDontShow = !photoNoticeDontShow">
-          <view :class="['checkbox-icon', photoNoticeDontShow && 'checked']">
-            <text v-if="photoNoticeDontShow">✓</text>
-          </view>
-          <text class="checkbox-label">不再提示</text>
-        </view>
-        <view class="photo-notice-actions">
-          <button class="photo-notice-btn cancel" @tap="cancelPhotoNotice">取消</button>
-          <button class="photo-notice-btn confirm" @tap="confirmPhotoNotice">我知道了</button>
-        </view>
-      </view>
-    </view>
-
-    <!-- Share code panel -->
-    <view v-if="showSharePanel" class="word-editor-overlay" @tap.stop>
-      <view class="overlay-backdrop" @tap="closeSharePanel"></view>
-      <view class="share-panel" @tap.stop>
-        <view class="panel-header">
-          <text class="panel-title">分享/应用Bingo码</text>
-          <view class="close-icon" @tap="closeSharePanel">✕</view>
-        </view>
-        <view class="share-desc">复制Bingo码分享给朋友，或粘贴别人的码来导入挑战词</view>
-        <view class="share-section">
-          <text class="share-label">我的Bingo码</text>
-          <view class="share-row">
-            <input class="bank-input share-input" :value="shareCodeText" disabled />
-            <button class="btn-sm primary-btn" size="mini" plain hover-class="none" @tap="onCopyShareCode">复制</button>
-          </view>
-        </view>
-        <view class="share-section">
-          <text class="share-label">应用Bingo码</text>
-          <view class="share-row">
-            <input class="bank-input share-input" v-model="importCodeText" :maxlength="-1" placeholder="粘贴Bingo码" />
-            <button class="btn-sm primary-btn" size="mini" plain hover-class="none" @tap="onApplyShareCode">应用</button>
-          </view>
-        </view>
-      </view>
-    </view>
   </view>
-
-  <!-- Cell gallery preview -->
-  <view v-if="cellPreviewIndex >= 0" class="preview-overlay" @tap="closeCellPreview">
-    <!-- Left arrow -->
-    <view
-      class="preview-arrow preview-arrow-left"
-      @tap.stop="prevPreview"
-    >‹</view>
-    <!-- Right arrow -->
-    <view
-      class="preview-arrow preview-arrow-right"
-      @tap.stop="nextPreview"
-    >›</view>
-
-    <swiper
-      class="preview-swiper"
-      :current="cellPreviewIndex"
-      circular
-      @change="onPreviewSwiperChange"
-      @tap.stop
-    >
-      <swiper-item v-for="(cell, idx) in cells" :key="idx">
-        <view class="preview-swiper-item" @tap.stop>
-          <!-- Has photo + has illustration: tap to toggle -->
-          <view
-            v-if="cell.imagePath && cell.illustrationPath && isIllustMode"
-            class="polaroid-card"
-            @tap.stop="flipCard(idx)"
-          >
-            <view class="polaroid-photo" :style="polaroidPhotoStyle">
-              <image
-                :src="flippedCells[idx] ? cell.illustrationPath : cell.imagePath"
-                class="polaroid-image"
-                mode="aspectFill"
-              />
-            </view>
-            <view class="polaroid-footer">
-              <text class="polaroid-title">{{ cell.title }}</text>
-              <text class="polaroid-watermark">@binwak</text>
-            </view>
-            <view class="toggle-hint">
-              <text class="toggle-hint-text">{{ flippedCells[idx] ? '📷 点击看照片' : '🎨 点击看插画' }}</text>
-            </view>
-          </view>
-          <!-- Photo only: regular card -->
-          <view v-else-if="cell.imagePath" class="polaroid-card">
-            <view class="polaroid-photo" :style="polaroidPhotoStyle">
-              <image :src="cell.imagePath" class="polaroid-image" mode="aspectFill" />
-            </view>
-            <view class="polaroid-footer">
-              <text class="polaroid-title">{{ cell.title }}</text>
-              <text class="polaroid-watermark">@binwak</text>
-            </view>
-          </view>
-          <!-- Illustration only -->
-          <view v-else-if="cell.illustrationPath && isIllustMode" class="polaroid-card">
-            <view class="polaroid-photo" :style="polaroidPhotoStyle">
-              <image :src="cell.illustrationPath" class="polaroid-image" mode="aspectFit" />
-            </view>
-            <view class="polaroid-footer">
-              <text class="polaroid-title">{{ cell.title }}</text>
-              <text class="polaroid-watermark">@binwak</text>
-            </view>
-          </view>
-          <!-- No image: undeveloped polaroid -->
-          <view v-else class="polaroid-card">
-            <view class="unexposed-film">
-              <text class="unexposed-title">{{ cell.title }}</text>
-            </view>
-            <view class="polaroid-footer">
-              <text class="polaroid-watermark">@binwak</text>
-            </view>
-          </view>
-        </view>
-      </swiper-item>
-    </swiper>
-    <text class="preview-indicator">{{ cellPreviewIndex + 1 }} / {{ cells.length }}</text>
-    <view class="polaroid-close" @tap="closeCellPreview">✕</view>
-  </view>
-
-  <!-- Bingo card preview -->
-  <view v-if="previewImagePath" class="preview-overlay" @tap="closePreview">
-    <view class="card-preview-container" @tap.stop>
-      <view class="card-preview-close" @tap="closePreview">✕</view>
-      <image :src="previewImagePath" class="card-preview-image" mode="widthFix" />
-    </view>
-    <view class="polaroid-actions">
-      <view class="polaroid-action-btn polaroid-action-save" @tap="previewToSave">保存到相册</view>
-    </view>
-  </view>
-
-  <!-- Bingo board switcher -->
-  <!-- Board switcher overlay (tap outside to close) -->
-  <view v-if="showBoardSwitcher" class="board-switcher-overlay" @tap="closeBoardSwitcher"></view>
-
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { onShow } from '@dcloudio/uni-app'
+import { computed, onMounted, ref, watch, type Ref } from 'vue'
+import { DEFAULT_GRID_SIZE, GRID_SIZE_OPTIONS, PRESET_PACKS, TITLE_MAX_LEN } from '../../../../shared/constants'
+import type { TemplateSharePayload } from '@/platform'
+import { updateBoard } from '@/services/api'
+import { useAppStore, type CachedCell } from '@/stores'
+import { useCardStyle } from './cardStyles'
+import type { CellLike } from './cardStyles/types'
+import { useCanvasExport, preWarmLocalPaths } from './useCanvasExport'
+import { useMilestoneToast } from './useMilestoneToast'
+import { useTheme } from './useTheme'
 import BingoCelebration from './BingoCelebration.vue'
 import MilestoneToast from './MilestoneToast.vue'
+import CellCheckinModal, { type CheckinMetaPayload } from './components/CellCheckinModal.vue'
+import CellEditModal from './components/CellEditModal.vue'
+import PolaroidExportModal from './components/PolaroidExportModal.vue'
+import ShareTemplatePreviewModal from './components/ShareTemplatePreviewModal.vue'
 
-const props = withDefaults(defineProps<{ capsuleTop?: number; capsuleRightRpx?: number }>(), { capsuleTop: 0, capsuleRightRpx: 24 })
-import { useBingoBoard, GRID_SIZE_OPTIONS } from './useBingoBoard'
-import { useWordBank } from './useWordBank'
-import { useTheme } from './useTheme'
-import { buildShareCode, parseShareCode, copyShareCodeToClipboard } from './shareCode'
-import { chooseSquareImage, prepareImageForUpload, saveImage } from './imageTools'
-import { useCanvasExport, preWarmLocalPaths } from './useCanvasExport'
-import { useCardStyle } from './cardStyles'
-import { useAuth } from './useAuth'
-import { useSync, defaultBoardTitle, type CellTarget } from './useSync'
-import { usePhotoPreference } from './usePhotoPreference'
-import { usePhotoNotice } from './usePhotoNotice'
-import { useIllustMode } from './useIllustMode'
-import { useWordPicker } from './useWordPicker'
-import { useBoardSwitcher } from './useBoardSwitcher'
-import { useMilestoneToast } from './useMilestoneToast'
-import { getBoardState as boardStateOf } from './boardState'
-import { STORAGE_KEYS } from '@/config/storageKeys'
-import { ENABLE_TEMPLATE_PUBLISHING } from '@/config/features'
-import { safeGet, safeRemove } from '@/utils/safeStorage'
+const props = withDefaults(defineProps<{
+  capsuleTop?: number
+  capsuleRightRpx?: number
+  shareTemplateId?: number | null
+}>(), { capsuleTop: 0, capsuleRightRpx: 24, shareTemplateId: null })
 
-// ── state ──
+const emit = defineEmits<{ 'clear-share-template': [] }>()
+
+const appStore = useAppStore()
+const { theme, getThemeStyle } = useTheme()
+const { getCardStyle } = useCardStyle()
+const { milestoneToast, milestoneExiting, showMilestone, showProgressToast, resetProgressMilestones } = useMilestoneToast()
+
 const isLoading = ref(true)
 const isEditMode = ref(false)
-const showSharePanel = ref(false)
-const shareCodeText = ref('')
-const importCodeText = ref('')
-const isActionSheetOpen = ref(false)
-const isPickingImage = ref(false)
-const cellPreviewIndex = ref(-1)
+const creatingBoard = ref(false)
+const resizing = ref(false)
+const showBingo = ref(false)
+const checkinPosition = ref<number | null>(null)
+const checkinBusy = ref(false)
+const editPosition = ref<number | null>(null)
+const uploadingArtwork = ref(false)
+const exportModalVisible = ref(false)
+const exportRendering = ref(false)
+const savingToAlbum = ref(false)
 
-// Photo privacy notice (one-shot consent modal — state + logic in composable)
-const {
-  showPhotoNotice,
-  photoNoticeDontShow,
-  requirePhotoConsent,
-  confirmPhotoNotice,
-  cancelPhotoNotice,
-} = usePhotoNotice()
+let lastBoardId: number | null = null
+let lastBingoLines = 0
+let cachedShare: { signature: string; payload: TemplateSharePayload } | null = null
 
-// Publish template
-const currentPublishedTemplateId = ref<number | null>(null)
+const gridSize = computed(() => appStore.activeBoard.value?.gridSize ?? DEFAULT_GRID_SIZE)
+const boardTitle = computed(() => appStore.activeBoard.value?.title || 'Binwak')
+const bingoLineCount = computed(() => appStore.bingoLines.value)
 
-const { loggedIn, offlineReason, ensureLoggedIn } = useAuth()
-const { imageMode } = usePhotoPreference()
-const {
-  syncing,
-  lastSyncError,
-  initialSync,
-  retryPending,
-  captureCell,
-  targetCurrent,
-  editCell,
-  completePhoto,
-  editLocal,
-  captureSelection,
-  selectionCurrent,
-  recoveryAvailable,
-  importLocalRecovery,
-  exportLocalRecovery,
-  fetchBoards,
-  createAndSwitchBoard,
-  remoteBoardId,
-  getBoardSequenceNumber,
-} = useSync()
+const displayCells = computed<CachedCell[]>(() => {
+  const total = gridSize.value * gridSize.value
+  const byPos = new Map((appStore.activeBoard.value?.cells ?? []).map((cell) => [cell.position, cell]))
+  return Array.from({ length: total }, (_, position) => byPos.get(position) ?? {
+    position, title: '', illustrationPath: '', imageName: '', completed: false, note: '', locationName: '',
+  })
+})
 
-const { theme, currentThemeId, setTheme, getThemeStyle, themes } = useTheme()
+const totalCount = computed(() => (appStore.activeBoard.value ? displayCells.value.length : 0))
+const completedCount = computed(() => displayCells.value.filter((cell) => cell.completed).length)
+const isAllDone = computed(() => totalCount.value > 0 && completedCount.value === totalCount.value)
+const progressPercent = computed(() => (totalCount.value === 0 ? 0 : Math.min(100, Math.round((completedCount.value / totalCount.value) * 100))))
+const selectedCheckinCell = computed(() => (checkinPosition.value === null ? null : (displayCells.value[checkinPosition.value] ?? null)))
+const selectedEditCell = computed(() => (editPosition.value === null ? null : (displayCells.value[editPosition.value] ?? null)))
 
-const {
-  currentCardStyleId,
-  getCardStyle,
-  setCardStyle,
-} = useCardStyle()
-
-const polaroidPhotoStyle = computed(() => ({
-  background: theme.value.canvasCellBg,
-}))
-
-const {
-  gridSize,
-  cells,
-  boardTitle,
-  showBingo,
-  bingoLineCount,
-  bingoLineIndices,
-  centerIndex,
-  completedCount,
-  totalCount,
-  progressTarget,
-  bingoJustCompleted,
-  isAllDone,
-  checkBingo,
-  dismissBingo,
-  applyTitles,
-  clearTitles,
-  changeGridSize,
-} = useBingoBoard()
-
-// Illustration mode (per-board preference + word→illustration cache + fetch logic).
-// illustCache is exposed because the word picker shares it.
-const {
-  isIllustMode,
-  illustCache,
-  illustKeys,
-  loadIllustMode,
-  toggleIllustMode,
-  autoPopulateIllustrations,
-} = useIllustMode({ cells, remoteBoardId })
-
-const {
-  previewImagePath,
-  previewCard: _previewCard,
-  closePreview,
-  previewToSave,
-} = useCanvasExport(gridSize, cells, theme, boardTitle, getCardStyle, getBoardSequenceNumber, isIllustMode)
-
-const {
-  wordBank,
-  addWord,
-  mergeWords,
-} = useWordBank()
-
-// Word picker (edit-mode word assignment overlay). Shares illustCache with
-// useIllustMode to avoid redundant illustration look-ups.
-const {
-  showWordPicker,
-  wordSearch,
-  pickerNewWord,
-  filteredWordBank,
-  openWordPicker,
-  assignWordToTarget,
-  addAndAssignWord,
-  closeWordPicker,
-} = useWordPicker({ cells, wordBank, addWord, illustCache, illustKeys })
-
-// Board switcher dropdown (header menu) — state + open/close/navigate
-const {
-  showBoardSwitcher,
-  showSizePicker,
-  openBoardSwitcher,
-  closeBoardSwitcher,
-  toggleSizePicker,
-  goToBoards,
-} = useBoardSwitcher({ loggedIn })
-
-const hasOverlay = computed(() =>
-  showWordPicker.value
-  || showSharePanel.value
-  || showBingo.value
-  || showBoardSwitcher.value
-  || cellPreviewIndex.value >= 0
+const showSyncPill = computed(() =>
+  appStore.pendingSyncCount.value > 0 || appStore.isSyncing.value || Boolean(appStore.lastSyncError.value) || appStore.isOffline.value,
 )
+const syncPillLabel = computed(() => {
+  if (appStore.isSyncing.value) return '同步中…'
+  if (appStore.lastSyncError.value) return `⚠️ 待重试 (${appStore.pendingSyncCount.value || 1})`
+  if (appStore.pendingSyncCount.value > 0) return `⏳ 待同步 ${appStore.pendingSyncCount.value}`
+  return '⚡ 离线'
+})
 
-const gridSizeOptions = GRID_SIZE_OPTIONS
-
-// Dynamic grid spacing based on grid size
 const gridLayoutStyle = computed(() => {
   const n = gridSize.value
-  const gap = n <= 3 ? 14 : n <= 4 ? 10 : n <= 5 ? 8 : 6
-  const sidePad = n <= 3 ? 32 : n <= 4 ? 24 : n <= 5 ? 16 : 12
-  const topPad = 0
-  // Text sizes: scale down as grid grows
-  const cellText = n <= 3 ? 28 : n <= 4 ? 24 : n <= 5 ? 20 : 18
-  const labelText = n <= 3 ? 22 : n <= 4 ? 20 : n <= 5 ? 18 : 16
-  const illustText = n <= 3 ? 22 : n <= 4 ? 20 : n <= 5 ? 18 : 16
-  const illustPad = n <= 3 ? 10 : n <= 4 ? 8 : n <= 5 ? 6 : 4
-  return { gap, sidePad, topPad, cellText, labelText, illustText, illustPad }
-})
-
-const pageStyle = computed(() => {
-  const { sidePad } = gridLayoutStyle.value
-  return { padding: `0 ${sidePad}rpx 0` }
-})
-
-const headerStyle = computed(() => {
-  // Header lives in the normal flex flow (not fixed), so the grid-area below it
-  // is positioned by the layout engine — no manual offset constant needed. Only
-  // the top inset for the status bar + WeChat capsule must be reserved here,
-  // since that value isn't available to CSS.
   return {
-    paddingTop: `${props.capsuleTop}px`,
+    gap: n <= 3 ? 14 : n <= 4 ? 10 : n <= 5 ? 8 : 6,
+    sidePad: n <= 3 ? 32 : n <= 4 ? 24 : n <= 5 ? 16 : 12,
+    cellText: n <= 3 ? 28 : n <= 4 ? 24 : n <= 5 ? 20 : 18,
+    labelText: n <= 3 ? 22 : n <= 4 ? 20 : n <= 5 ? 18 : 16,
+    illustPad: n <= 3 ? 10 : n <= 4 ? 8 : n <= 5 ? 6 : 4,
   }
 })
-
-
-
+const pageStyle = computed(() => ({ padding: `0 ${gridLayoutStyle.value.sidePad}rpx 0` }))
+const headerStyle = computed(() => ({ paddingTop: `${props.capsuleTop}px` }))
 const gridStyle = computed(() => {
-  const { gap, topPad, cellText, labelText, illustText, illustPad } = gridLayoutStyle.value
+  const { gap, cellText, labelText, illustPad } = gridLayoutStyle.value
   return {
     'grid-template-columns': `repeat(${gridSize.value}, minmax(0, 1fr))`,
-    'gap': `${gap}rpx`,
+    gap: `${gap}rpx`,
     '--cell-text-size': `${cellText}rpx`,
     '--label-text-size': `${labelText}rpx`,
-    '--illust-text-size': `${illustText}rpx`,
     '--illust-pad': `${illustPad}rpx`,
   }
 })
 
-const progressPercent = computed(() => {
-  const target = progressTarget.value
-  if (target === 0) return 100
-  return Math.min(100, Math.round((completedCount.value / target) * 100))
-})
+const exportCells = computed<CellLike[]>(() => displayCells.value.map((c) => ({
+  position: c.position, title: c.title, localPath: c.localPhotoPath, imagePath: c.imageUrl,
+  illustrationUrl: c.illustrationUrl, completed: c.completed, note: c.note, locationName: c.locationName,
+})))
+const exportShowArtwork = computed(() => true)
 
-/** Set of words currently on the board */
-const boardWords = computed(() => {
-  const s = new Set<string>()
-  for (const c of cells.value) {
-    if (c.title) s.add(c.title)
+const { previewImagePath, previewCard, closePreview, previewToSave } = useCanvasExport(
+  gridSize,
+  exportCells,
+  theme,
+  boardTitle,
+  getCardStyle,
+  async () => {
+    const idx = appStore.boards.value.findIndex((b) => b.id === appStore.activeBoardId.value)
+    return idx >= 0 ? idx + 1 : null
+  },
+  exportShowArtwork,
+  appStore.showPolaroidBadge,
+)
+
+function toast(title: string, icon: 'none' | 'success' = 'none'): void {
+  uni.showToast({ title, icon })
+}
+function notifyQueueFull(): void {
+  toast('待同步队列已满，请先联网同步')
+}
+function cellPhotoSrc(cell: CachedCell): string {
+  return cell.localPhotoPath || cell.imageUrl || ''
+}
+function goToBoards(): void {
+  uni.navigateTo({ url: '/pages/boards/boards' })
+}
+async function withBusy(flag: Ref<boolean>, fn: () => Promise<void>): Promise<void> {
+  if (flag.value) return
+  flag.value = true
+  try { await fn() } finally { flag.value = false }
+}
+
+async function onTapSyncPill(): Promise<void> {
+  if (appStore.isSyncing.value) return
+  try {
+    const res = appStore.lastSyncError.value ? await appStore.retryFailedSync() : await appStore.syncNow()
+    if (res.stoppedOnOffline) toast('当前处于离线状态')
+    else if (res.stoppedOnAuth) await appStore.loginAndSync()
+    else if (res.failed > 0) toast('部分数据同步失败，请稍后重试')
+    else showMilestone('☁️', '同步完成')
+  } catch {
+    toast('同步失败，请检查网络')
   }
-  return s
-})
-
-// ── menu ──
-// The board-switcher dropdown is the only menu. closeMenu() is a thin alias so
-// the many action handlers that dismiss the dropdown read clearly.
-function closeMenu() {
-  closeBoardSwitcher()
 }
 
-function onPageTap() {
-  if (showBoardSwitcher.value) closeBoardSwitcher()
+function handleCellTap(position: number): void {
+  if (!appStore.activeBoard.value) return
+  if (isEditMode.value) editPosition.value = position
+  else checkinPosition.value = position
 }
 
-// Classify current board: 'empty' | 'words-only' | 'has-images'
-function getBoardState(): 'empty' | 'words-only' | 'has-images' {
-  return boardStateOf(cells.value)
+function onCaptureCellPhoto(tempFilePath: string, meta: CheckinMetaPayload): void {
+  const pos = checkinPosition.value
+  if (pos === null) return
+  void withBusy(checkinBusy, async () => {
+    try {
+      const res = await appStore.boardStore.captureCellPhoto(pos, tempFilePath, meta)
+      if (!res.ok) { notifyQueueFull(); return }
+      checkinPosition.value = null
+      showProgressToast(completedCount.value, totalCount.value)
+    } catch (err) {
+      toast(err instanceof Error && err.message ? err.message : '保存照片失败')
+    }
+  })
 }
 
-// ── edit mode (manual edit) ──
-import type { BingoCell } from './useBingoBoard'
-let cellsSnapshot: BingoCell[] | null = null
-let editSelection: ReturnType<typeof captureSelection> | null = null
-
-function onManualEdit() {
-  closeMenu()
-  // Snapshot the current state so the user can restore it on cancel
-  cellsSnapshot = cells.value.map((c) => ({ ...c }))
-  editSelection = captureSelection()
-  isEditMode.value = true
+function onToggleCellTick(meta: CheckinMetaPayload): void {
+  const pos = checkinPosition.value
+  if (pos === null || checkinBusy.value || !selectedCheckinCell.value) return
+  const res = appStore.boardStore.updateCell(pos, {
+    completed: !selectedCheckinCell.value.completed, note: meta.note, locationName: meta.locationName,
+  })
+  if (!res.ok) { notifyQueueFull(); return }
+  checkinPosition.value = null
+  showProgressToast(completedCount.value, totalCount.value)
 }
 
-function exitEditMode() {
-  cellsSnapshot = null
-  isEditMode.value = false
+function onSaveCellNote(meta: CheckinMetaPayload): void {
+  const pos = checkinPosition.value
+  if (pos === null || checkinBusy.value) return
+  if (!appStore.boardStore.updateCell(pos, { note: meta.note, locationName: meta.locationName }).ok) {
+    notifyQueueFull()
+    return
+  }
+  checkinPosition.value = null
+  toast('已保存', 'success')
 }
 
-function cancelEditMode() {
+function onUnmarkCell(): void {
+  const pos = checkinPosition.value
+  if (pos === null) return
+  void withBusy(checkinBusy, async () => {
+    const res = await appStore.boardStore.unmarkCell(pos)
+    if (!res.ok) { notifyQueueFull(); return }
+    checkinPosition.value = null
+    toast('已取消打卡')
+  })
+}
+
+function onSaveCellTitle(title: string): void {
+  if (editPosition.value === null) return
+  if (!appStore.boardStore.updateCell(editPosition.value, { title }).ok) { notifyQueueFull(); return }
+  editPosition.value = null
+}
+
+function onUploadCellArtwork(tempFilePath: string): void {
+  const pos = editPosition.value
+  if (pos === null) return
+  void withBusy(uploadingArtwork, async () => {
+    try {
+      await appStore.uploadArtworkForCell(pos, tempFilePath)
+      toast('配图已更新', 'success')
+    } catch (err) {
+      toast(err instanceof Error && err.message ? err.message : '上传配图失败')
+    }
+  })
+}
+
+function onClearCellArtwork(): void {
+  if (editPosition.value === null) return
+  if (!appStore.boardStore.updateCell(editPosition.value, { illustrationPath: '' }).ok) { notifyQueueFull(); return }
+  toast('已清除配图')
+}
+
+function onFillEmptyCells(): void {
+  uni.showActionSheet({
+    itemList: PRESET_PACKS.map((pack) => pack.name),
+    success: (res) => {
+      const pack = PRESET_PACKS[res.tapIndex]
+      if (!pack) return
+      const { filledCount, failedCount } = appStore.boardStore.fillEmptyCellsFromPreset(pack.id)
+      if (filledCount > 0) showMilestone('🎲', `已填充 ${filledCount} 个灵感词`)
+      else if (failedCount > 0) notifyQueueFull()
+      else toast('没有需要填充的空格')
+    },
+  })
+}
+
+function onRenameBoard(): void {
   uni.showModal({
-    title: '放弃修改',
-    content: '确定要放弃当前的编辑吗？',
-    confirmText: '放弃',
-    confirmColor: '#b14b3c',
-    cancelText: '继续编辑',
+    title: '修改卡片名称',
+    editable: true,
+    placeholderText: `最多 ${TITLE_MAX_LEN} 字`,
+    content: boardTitle.value,
     success: (res) => {
       if (!res.confirm) return
-      if (cellsSnapshot && editSelection && selectionCurrent(editSelection)) {
-        const restored = cellsSnapshot.map(cell => ({ ...cell }))
-        if (!editLocal(() => { cells.value = restored })) return
-      }
-      cellsSnapshot = null
-      // Pre-warm restored image URLs for fast preview
-      const urls = cells.value
-        .flatMap(c => [c.illustrationPath, c.imagePath])
-        .filter(Boolean) as string[]
-      if (urls.length) preWarmLocalPaths(urls)
-      isEditMode.value = false
+      const next = (res.content ?? '').trim().slice(0, TITLE_MAX_LEN)
+      if (next && !appStore.boardStore.updateActiveBoardMeta({ title: next }).ok) notifyQueueFull()
     },
   })
 }
 
-function onChangeGridSize(size: number) {
-  closeMenu()
-  if (!changeGridSize(size)) return
-  resetProgressMilestones()
-  showMilestone('🔄', `已切换为 ${size}×${size}`)
-}
-
-async function onCreateWithSize(size: number) {
-  closeMenu()
-  const target = captureSelection()
-  const existingBoards = await fetchBoards()
-  const existingTitles = existingBoards.map((b: any) => b.title)
-  const defaultName = defaultBoardTitle(existingTitles)
-
-  const title = await new Promise<string | null>(resolve => {
-    uni.showModal({
-      title: '命名 Bingo 卡',
-      editable: true,
-      placeholderText: '请输入卡片名称',
-      content: defaultName,
-      success: (res) => resolve(res.confirm ? (res.content?.trim() || defaultName) : null),
-      fail: () => resolve(null),
-    })
+function onSwitchGridSize(nextSize: number): void {
+  const board = appStore.activeBoard.value
+  if (!board || nextSize === board.gridSize) return
+  void withBusy(resizing, async () => {
+    try {
+      await updateBoard(board.id, { gridSize: nextSize })
+      await appStore.boardStore.refreshFromServer()
+      resetProgressMilestones()
+      lastBingoLines = appStore.bingoLines.value
+      showMilestone('🔄', `已切换为 ${nextSize}×${nextSize}`)
+    } catch (err) {
+      toast(err instanceof Error && err.message ? err.message : '切换尺寸失败，请联网重试')
+    }
   })
-  if (!title || !selectionCurrent(target)) return
-
-  uni.showLoading({ title: '创建中…' })
-
-  const result = await createAndSwitchBoard(title, size, currentThemeId.value)
-  uni.hideLoading()
-
-  if (result) {
-    resetProgressMilestones()
-    currentPublishedTemplateId.value = null
-    if (result.theme && result.theme !== currentThemeId.value) {
-      setTheme(result.theme)
-    }
-    showMilestone('📋', '已创建新Bingo卡')
-  } else {
-    uni.showToast({ title: '创建失败', icon: 'none' })
-  }
 }
 
-// ── cell tap ──
-async function handleCellTap(index: number) {
-  if (showBoardSwitcher.value) { closeBoardSwitcher(); return }
-  if (isEditMode.value) {
-    openWordPicker(index)
-    return
-  }
-
-  const cell = cells.value[index]
-  const target = captureCell(index, imageMode.value)
-  if (!cell || !target) return
-  if (isActionSheetOpen.value || isPickingImage.value) return
-  if (!cell.title) {
-    openWordPicker(index)
-    return
-  }
-
-  if (cell.imagePath) {
-    const selection = captureSelection()
-    isActionSheetOpen.value = true
-    uni.showActionSheet({
-      itemList: ['预览照片', '替换照片', '取消标记'],
-      success: async (res) => {
-        if (res.tapIndex === 0 && selectionCurrent(selection) && targetCurrent(target)) previewCellImage(target.position)
-        if (res.tapIndex === 1) await pickImage(target)
-        if (res.tapIndex === 2) {
-          editCell(target, current => { current.imagePath = undefined; current.completed = false })
-        }
-      },
-      complete: () => { isActionSheetOpen.value = false },
-    })
-    return
-  }
-
-  // No image → different options based on completion state
-  isActionSheetOpen.value = true
-  if (cell.completed) {
-    uni.showActionSheet({
-      itemList: ['📷 拍照/选图打卡', '❌ 取消标记'],
-      success: async (res) => {
-        if (res.tapIndex === 0) await pickImage(target)
-        if (res.tapIndex === 1) {
-          if (editCell(target, current => { current.completed = false })) showProgressToast()
-        }
-      },
-      complete: () => { isActionSheetOpen.value = false },
-    })
-  } else {
-    uni.showActionSheet({
-      itemList: ['📷 拍照/选图打卡', '✅ 仅标记完成'],
-      success: async (res) => {
-        if (res.tapIndex === 0) await pickImage(target)
-        if (res.tapIndex === 1) {
-          if (editCell(target, current => { current.completed = true })) showProgressToast()
-        }
-      },
-      complete: () => { isActionSheetOpen.value = false },
-    })
-  }
-}
-
-async function pickImage(target: CellTarget) {
-  if (isPickingImage.value || !targetCurrent(target)) return
-  const mode = target.mode
-  isPickingImage.value = true
-  try {
-    if (mode === 'cloud' && !await requirePhotoConsent()) return
-    const tempPath = await chooseSquareImage()
-    if (!tempPath) return
-    const uploadReadyPath = await prepareImageForUpload(tempPath)
-    const savedPath = await saveImage(uploadReadyPath)
-    if (!await completePhoto(target, savedPath)) {
-      showMilestone('⚠️', lastSyncError.value || '目标格子已变更，照片未应用')
-      return
-    }
-    if (remoteBoardId.value === target.boardId) showProgressToast()
-  } catch (error) {
-    uni.showToast({ title: error instanceof Error ? error.message : '照片未能保存', icon: 'none' })
-  } finally {
-    isPickingImage.value = false
-  }
-}
-
-// Milestone toast (state + auto-dismiss timer + progress thresholds in composable)
-const {
-  milestoneToast,
-  milestoneExiting,
-  showMilestone,
-  showProgressToast: _showProgressToast,
-  resetProgressMilestones,
-} = useMilestoneToast()
-
-// Thin wrapper so call sites stay argument-free (uses current board counts).
-function showProgressToast() {
-  _showProgressToast(completedCount.value, totalCount.value)
-}
-
-function previewCellImage(index: number) {
-  cellPreviewIndex.value = index
-  flippedCells.value = {}
-}
-
-// Flip state for preview gallery
-const flippedCells = ref<Record<number, boolean>>({})
-
-function flipCard(idx: number) {
-  flippedCells.value = { ...flippedCells.value, [idx]: !flippedCells.value[idx] }
-}
-
-function onPreviewSwiperChange(e: any) {
-  cellPreviewIndex.value = e.detail.current
-}
-
-function prevPreview() {
-  const len = cells.value.length
-  cellPreviewIndex.value = (cellPreviewIndex.value - 1 + len) % len
-}
-
-function nextPreview() {
-  const len = cells.value.length
-  cellPreviewIndex.value = (cellPreviewIndex.value + 1) % len
-}
-
-function closeCellPreview() {
-  cellPreviewIndex.value = -1
-  flippedCells.value = {}
-}
-
-// ── share / import / reset ──
-function onOpenSharePanel() {
-  closeMenu()
-  const titles = cells.value.map((cell) => cell.title)
-  shareCodeText.value = buildShareCode(titles)
-  importCodeText.value = ''
-  showSharePanel.value = true
-}
-
-function closeSharePanel() {
-  showSharePanel.value = false
-}
-
-// ── publish template ──
-function onOpenPublishPanel() {
-  closeMenu()
-
-  if (currentPublishedTemplateId.value) {
-    uni.showToast({ title: '此卡已发布过模板', icon: 'none' })
-    return
-  }
-
-  // Check if board has content
-  const hasContent = cells.value.some((c) => c.title && c.title.trim())
-  if (!hasContent) {
-    uni.showToast({ title: '请先填写Bingo卡内容', icon: 'none' })
-    return
-  }
-
-  // Must have at least one bingo line to publish
-  if (bingoLineCount.value <= 0) {
-    uni.showModal({
-      title: '还差一点点',
-      content: '完成至少一条Bingo连线后才能发布哦 🎯',
-      showCancel: false,
-      confirmText: '我知道了',
-    })
-    return
-  }
-
-  // Default title from board title
-  uni.navigateTo({ url: '/pages/publish/publish' })
-}
-
-async function onTemplatePublished(templateId: number) {
-  showMilestone('🎉', '发布成功')
-  currentPublishedTemplateId.value = templateId
-}
-
-async function onCopyShareCode() {
-  await copyShareCodeToClipboard(shareCodeText.value)
-  showMilestone('📋', '已复制到剪贴板')
-}
-
-async function onApplyShareCode() {
-  const target = captureSelection()
-  const code = importCodeText.value.trim()
-  if (!code) {
-    uni.showToast({ title: '请粘贴分享码', icon: 'none' })
-    return
-  }
-  const parsed = parseShareCode(code)
-  if (!parsed) {
-    uni.showToast({ title: '分享码无效', icon: 'none' })
-    return
-  }
-
-  // Prompt for board name first (before any side effects)
-  const now = new Date()
-  const defaultName = `Bingo ${now.getMonth() + 1}/${now.getDate()}`
-  const boardName = await new Promise<string | null>(resolve => {
-    uni.showModal({
-      title: '命名 Bingo 卡',
-      editable: true,
-      placeholderText: '请输入卡片名称',
-      content: defaultName,
-      success: (res) => resolve(res.confirm ? (res.content?.trim() || defaultName) : null),
-      fail: () => resolve(null),
-    })
-  })
-  if (!boardName || !selectionCurrent(target)) return
-
-  const mergeResult = await mergeWords(parsed.titles)
-  if (!selectionCurrent(target)) return
-  if (mergeResult.blocked) {
-    showMilestone('⚠️', '分享码含违规内容，已拒绝')
-    return
-  }
-
-  closeSharePanel()
-
-  // Empty board → apply directly and rename
-  const state = getBoardState()
-  if (state === 'empty') {
-    if (!editLocal(() => {
-      changeGridSize(parsed.gridSize)
-      applyTitles(parsed.titles)
-      boardTitle.value = boardName
-    })) return
-    showMilestone('📋', '已应用Bingo码')
-    return
-  }
-
-  // Non-empty → create new board
-  uni.showLoading({ title: '创建中…' })
-  const result = await createAndSwitchBoard(
-    boardName,
-    parsed.gridSize,
-    currentThemeId.value,
-    parsed.titles,
-  )
-  uni.hideLoading()
-
-  if (!result) {
-    uni.showToast({ title: '创建失败', icon: 'none' })
-    return
-  }
-
-  resetProgressMilestones()
-  currentPublishedTemplateId.value = null
-  showMilestone('📋', '已创建新Bingo卡')
-}
-
-onShow(() => {
-  void retryPending()
-  // Clear the illustration cache so we get fresh data after illustrations are uploaded from the word bank page
-  illustCache.clear()
-  if (isIllustMode.value) {
-    autoPopulateIllustrations()
-  }
-
-  // Check if words were applied from board preview
-  try {
-    const raw = safeGet<string>('_temp_apply_words')
-    if (raw) {
-      safeRemove('_temp_apply_words')
-      const words: string[] = JSON.parse(raw)
-      if (words.length > 0) {
-        if (applyTitles(words)) showMilestone('📝', '已应用词语')
-      }
-    }
-  } catch (_) { /* ignore */ }
-})
-
-// --- Template word import helpers ---
-async function mergeTemplateWords(words: string[]) {
-  const result = await mergeWords(words)
-  if (result.blocked) {
-    uni.showToast({ title: '模板词含违规内容，未导入词库', icon: 'none' })
-    return
-  }
-  if (result.added > 0 && result.added < words.length) {
-    uni.showToast({ title: '词库已满，部分词未导入', icon: 'none' })
-  }
-}
-
-// Listen for template-applied event from plaza
-interface TemplateAppliedData {
-  oldTitle: string
-  oldBoardId?: number | null
-  templateWords?: string[]
-}
-const onTemplateApplied = async (data: TemplateAppliedData) => {
-  resetProgressMilestones()
-
-  // After switching templates, refresh illustrations (mirrors the board-switch flow)
-  illustCache.clear()
-  loadIllustMode()
-  if (isIllustMode.value) autoPopulateIllustrations()
-
-  setTimeout(() => {
-    if (!data.oldBoardId) {
-      showMilestone('📋', '已应用模板')
-    } else {
-      showMilestone('📋', `「${data.oldTitle}」已保存至我的Bingo卡`)
-    }
-  }, 500)
-
-  // Merge template words into word bank
-  if (data.templateWords?.length) {
-    await mergeTemplateWords(data.templateWords)
-  }
-}
-uni.$on('template-applied', onTemplateApplied)
-onUnmounted(() => {
-  uni.$off('template-applied', onTemplateApplied)
-  uni.$off('templatePublished', onTemplatePublished)
-})
-
-function onRecoverLocal() {
-  closeMenu()
-  const target = captureSelection()
-  uni.showModal({ title: '恢复本地卡片', content: '旧版数据没有账号归属。确认将它复制为当前账号的一张新卡？原数据会保留，照片不会自动上传。', confirmText: '复制新卡', success: async res => {
-    if (!res.confirm || !selectionCurrent(target)) return
-    if (!await importLocalRecovery()) uni.showToast({ title: '恢复未完成，原数据已保留', icon: 'none' })
-  } })
-}
-function copyLocalBackup() {
-  closeMenu()
+function onResetBoard(): void {
+  const targets = displayCells.value.filter((c) => c.completed || c.localPhotoPath || c.imageUrl || c.imageName)
+  if (targets.length === 0) { toast('当前没有打卡进度'); return }
   uni.showModal({
-    title: '复制恢复信息（不含照片）',
-    content: '仅包含卡片数据和本机文件路径，不含照片文件，不能跨设备还原。当前不支持导入此 JSON。请勿据此清除缓存。',
-    confirmText: '复制信息',
-    success: res => { if (res.confirm) uni.setClipboardData({ data: exportLocalRecovery() }) },
-  })
-}
-function showOfflineDetail() {
-  uni.showModal({
-    title: '离线模式',
-    content: `${lastSyncError.value || offlineReason.value}\n\n已保存的数据保留在本地，联网后将重试同步。`,
-    showCancel: true,
-    cancelText: '知道了',
-    confirmText: '重试',
+    title: '重置进度',
+    content: '将清空本卡全部打卡状态与照片，词卡内容会保留。确定继续吗？',
+    confirmText: '重置',
+    confirmColor: '#b14b3c',
     success: async (res) => {
-      if (res.confirm) {
-        const ok = await ensureLoggedIn(true)
-        if (ok) {
-          const selected = await initialSync()
-          if (!selected || lastSyncError.value) uni.showToast({ title: lastSyncError.value || '启动尚未完成，请重试', icon: 'none' })
-          else showMilestone('🌐', '已恢复在线')
-        } else {
-          uni.showToast({ title: offlineReason.value, icon: 'none', duration: 3000 })
-        }
-      }
+      if (!res.confirm) return
+      for (const cell of targets) await appStore.boardStore.unmarkCell(cell.position)
+      resetProgressMilestones()
+      lastBingoLines = 0
+      showMilestone('🧹', '已重置打卡进度')
     },
   })
 }
 
-// ── canvas export (delegated to composable) ──
-function onPreviewCard() {
-  closeMenu()
-  _previewCard()
+function onCreateFirstBoard(): void {
+  void withBusy(creatingBoard, async () => {
+    try {
+      if (!appStore.loggedIn.value) {
+        if (!(await appStore.loginAndSync())) { toast('请联网后创建卡片'); return }
+        if (appStore.activeBoard.value) return
+      }
+      await appStore.createNewBoard({ title: '城市漫步 Bingo', gridSize: DEFAULT_GRID_SIZE, presetPackId: PRESET_PACKS[0]?.id })
+      showMilestone('🎉', '已创建新卡片')
+    } catch {
+      toast('创建失败，请稍后重试')
+    }
+  })
 }
 
-// ── Bingo popup actions ──
-function onBingoPreview() {
-  dismissBingo()
-  _previewCard()
+function renderExportPreview(): void {
+  void withBusy(exportRendering, () => previewCard())
+}
+function openExportModal(): void {
+  exportModalVisible.value = true
+  renderExportPreview()
+}
+function closeExportModal(): void {
+  exportModalVisible.value = false
+  closePreview()
+}
+function onTogglePolaroidBadge(nextVal: boolean): void {
+  appStore.setPolaroidBadge(nextVal)
+  renderExportPreview()
+}
+function onSavePolaroid(): void {
+  void withBusy(savingToAlbum, () => previewToSave())
+}
+function onBingoExport(): void {
+  showBingo.value = false
+  openExportModal()
+}
+function onSharedTemplateImported(_boardId: number, title: string): void {
+  emit('clear-share-template')
+  resetProgressMilestones()
+  lastBingoLines = 0
+  showMilestone('🎉', `已导入「${title}」`)
 }
 
-function onBingoShare() {
-  dismissBingo()
-  showSharePanel.value = true
+async function getSharePayload(): Promise<TemplateSharePayload> {
+  const fallback: TemplateSharePayload = { title: boardTitle.value || 'Binwak 城市漫步 Bingo', path: '/pages/index/index' }
+  const board = appStore.activeBoard.value
+  if (!board) return fallback
+  const sig = `${board.id}:${board.gridSize}:${board.title}:${displayCells.value.map((c) => `${c.position}:${c.title}:${c.illustrationPath}`).join('|')}`
+  if (cachedShare?.signature === sig) return cachedShare.payload
+  try {
+    const result = await appStore.createP2PShareSnapshot()
+    cachedShare = { signature: sig, payload: result.sharePayload }
+    return result.sharePayload
+  } catch {
+    return fallback
+  }
 }
 
-function onBingoPublish() {
-  dismissBingo()
-  onOpenPublishPanel()
+function onPageShow(): void {
+  appStore.boardStore.hydrateFromCache()
+  if (appStore.loggedIn.value && !appStore.isOffline.value) void appStore.syncNow().catch(() => {})
 }
 
-watch(cells, () => { checkBingo() }, { deep: true })
+defineExpose({ onPageShow, getSharePayload })
+
+watch([() => appStore.activeBoardId.value, () => appStore.bingoLines.value], ([boardId, lines]) => {
+  if (boardId !== lastBoardId) {
+    lastBoardId = boardId
+    lastBingoLines = lines
+    resetProgressMilestones()
+    return
+  }
+  if (!isLoading.value && lines > lastBingoLines && lines > 0) showBingo.value = true
+  lastBingoLines = lines
+})
+
+watch(displayCells, (cells) => {
+  const urls = cells.flatMap((c) => [c.illustrationUrl, c.imageUrl]).filter((u): u is string => Boolean(u))
+  if (urls.length > 0) preWarmLocalPaths(urls)
+})
 
 onMounted(async () => {
-  loadIllustMode()
-  isLoading.value = false
-
-  // Listen for publish success from publish page
-  uni.$on('templatePublished', onTemplatePublished)
-
-  // Silent login + initial sync
-  const ok = await ensureLoggedIn()
-  if (!ok && offlineReason.value) {
-    uni.showToast({
-      title: offlineReason.value,
-      icon: 'none',
-      duration: 3000,
-    })
+  try {
+    await appStore.bootstrap()
+    lastBoardId = appStore.activeBoardId.value
+    lastBingoLines = appStore.bingoLines.value
+  } finally {
+    isLoading.value = false
   }
-  if (ok) {
-    // initialSync now writes directly into the shared singleton state
-    const remote = await initialSync()
-    if (remote?.theme && remote.theme !== currentThemeId.value) {
-      setTheme(remote.theme)
-    }
-    if (remote?.publishedTemplateId !== undefined) {
-      currentPublishedTemplateId.value = remote.publishedTemplateId || null
-    }
-    // Sync failure (logged in successfully but server unreachable)
-    if (!remote && lastSyncError.value) {
-      offlineReason.value = lastSyncError.value.includes('request:fail')
-        ? '无法连接服务器，请检查网络'
-        : lastSyncError.value
-      uni.showToast({
-        title: offlineReason.value,
-        icon: 'none',
-        duration: 3000,
-      })
-    } else {
-      offlineReason.value = ''
-    }
-    // Reload rich mode now that remoteBoardId is set
-    loadIllustMode()
-    if (isIllustMode.value) autoPopulateIllustrations()
-  }
-
-  // Hide the skeleton screen once login + sync are complete
-  isLoading.value = false
 })
 </script>
 
 <style scoped>
-.page {
-  padding: 20rpx 32rpx 0; /* overridden by inline style for side padding */
-  background: var(--page-bg);
-  height: 100%;
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  font-family: 'PingFang SC', 'SF Pro Display', 'Helvetica Neue', 'Inter', 'Chalkboard SE', 'Comic Sans MS', sans-serif;
-  color: var(--text-color);
-  overflow: hidden;
-}
-
-.page.page-edit-mode {
-  /* Clear the fixed edit bar plus the TabBar (≈ 172rpx edit bar + tabbar). */
-  padding-bottom: calc(172rpx + var(--tabbar-content-height));
-}
-
-.header {
-  display: flex;
-  flex-direction: column;
-  flex-shrink: 0;
-  gap: 8rpx;
-  padding: 0 32rpx 20rpx 32rpx;
-  background: rgba(255, 255, 255, 0.35);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border-bottom: 1rpx solid rgba(0, 0, 0, 0.06);
-  /* Lift the whole header above the grid AND above the board-switcher overlay
-     (z-index:99): the switcher dropdown lives inside the header but overflows
-     down over the grid, and that full-screen transparent overlay (used for
-     tap-outside-to-close) would otherwise paint above it and swallow taps on
-     the dropdown actions. Full-screen modals are all z-index >= 1000, so 100
-     here keeps the header below them while staying above the overlay. */
-  position: relative;
-  z-index: 100;
-}
-
-.header-top {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16rpx;
-}
-
-.title-group {
-  display: flex;
-  flex-direction: column;
-}
-
-.title-art {
-  font-size: 46rpx;
-  font-weight: 900;
-  color: var(--text-color);
-  letter-spacing: 3rpx;
-  font-family: 'PingFang SC', 'SF Pro Display', 'Inter', 'Helvetica Neue', 'Marker Felt', sans-serif;
-  margin-top: var(--header-top-gap, 20rpx);
-  padding-left: 8rpx;
-  text-shadow:
-    0 2rpx 6rpx rgba(0,0,0,0.10),
-    1rpx 1rpx 0 rgba(255,255,255,0.5),
-    -1rpx -1rpx 0 rgba(255,255,255,0.5);
-  -webkit-text-stroke: 0.5rpx currentColor;
-  paint-order: stroke fill;
-  white-space: nowrap;
-}
-
-.title-emoji {
-  letter-spacing: 0;
-  margin-left: -2rpx;
-  -webkit-text-stroke: 0;
-  text-shadow: none;
-}
-
-.title-subtitle {
-  font-size: 26rpx;
-  color: var(--hint-color);
-  opacity: 0.6;
-  letter-spacing: 2rpx;
-  padding-left: 0rpx;
-  margin-top: 0;
-  margin-left: 0;
-  font-weight: 500;
-}
-
-/* ── header rows (subtitle + settings, board switcher + mode toggle) ── */
-.header-row {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16rpx;
-}
-
-.header-subtitle-row {
-  margin-top: -4rpx;
-}
-
-.header-controls-row {
-  margin-top: 8rpx;
-}
-
-/* ── progress bar ── */
-.progress-row {
-  display: flex;
-  align-items: center;
-  gap: 16rpx;
-  padding: 8rpx 0 0;
-}
-
-.progress-track {
-  flex: 1;
-  height: 10rpx;
-  background: rgba(0, 0, 0, 0.08);
-  border-radius: 8rpx;
-  overflow: hidden;
-}
-
-.progress-fill {
-  height: 100%;
-  background: linear-gradient(90deg, #3b4cc0 0%, #4c6ef5 100%);
-  border-radius: 8rpx;
-  transition: width 0.4s cubic-bezier(0.34, 1.2, 0.64, 1);
-  min-width: 0;
-}
-
-.progress-label {
-  font-size: 22rpx;
-  color: var(--hint-color);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.progress-current {
-  font-size: 26rpx;
-  font-weight: 800;
-  color: var(--text-color);
-}
-
-.progress-status {
-  font-size: 22rpx;
-  color: var(--hint-color);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.progress-status-done {
-  color: var(--text-color);
-  font-weight: 700;
-}
-
-.board-name-row {
-  display: flex;
-  align-items: center;
-  gap: 8rpx;
-  padding: 6rpx 12rpx;
-  border-radius: 12rpx;
-  border: 1rpx solid rgba(0, 0, 0, 0.1);
-  transition: background 0.15s;
-}
-
-.board-name-row:active {
-  background: rgba(0, 0, 0, 0.05);
-}
-
-.board-name {
-  font-size: 26rpx;
-  color: var(--hint-color);
-  margin-top: 2rpx;
-  font-weight: 500;
-}
-
-.board-name-arrow {
-  font-size: 22rpx;
-  color: var(--hint-color);
-  opacity: 0.6;
-}
-
-/* ── offline badge ── */
-.offline-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4rpx;
-  background: rgba(255, 150, 50, 0.15);
-  border: 1rpx solid rgba(255, 150, 50, 0.4);
-  border-radius: 20rpx;
-  padding: 4rpx 14rpx;
-  margin-left: 8rpx;
-  flex-shrink: 0;
-}
-
-.offline-icon {
-  font-size: 22rpx;
-}
-
-.offline-text {
-  font-size: 20rpx;
-  color: #e67e22;
-  font-weight: 600;
-}
-
-.size-picker {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8rpx;
-  padding: 12rpx 48rpx;
-  background: var(--cell-bg);
-}
-
-.size-label {
-  font-size: 20rpx;
-  color: var(--hint-color);
-  margin-left: 12rpx;
-}
-
-.size-option {
-  padding: 8rpx 16rpx;
-  font-size: 22rpx;
-  color: var(--text-color);
-  border: 2rpx solid var(--border-color);
-  border-radius: 8rpx;
-  background: var(--cell-bg);
-}
-
-.size-active {
-  background: var(--accent-color);
-  color: #ffffff;
-  border-color: var(--accent-color);
-}
-
-/* ── grid area + mode switch ── */
-.grid-area {
-  position: relative;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  padding-top: 24rpx;
-}
-
-.grid-header {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 10rpx;
-  padding: 4rpx 0 58rpx;
-}
-
-.grid-header-top {
-  display: flex;
-  flex-direction: row;
-  align-items: flex-start;
-  justify-content: space-between;
-  align-self: stretch;
-}
-
-.grid-header-left {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8rpx;
-}
-
-.mode-switch-row {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 12rpx;
-  flex-shrink: 0;
-}
-
-.mode-switch-label {
-  font-size: 22rpx;
-  color: var(--hint-color, #999);
-  white-space: nowrap;
-  line-height: 1;
-}
-
-.ios-switch {
-  width: 72rpx;
-  height: 40rpx;
-  border-radius: 20rpx;
-  background: #e0e0e0;
-  position: relative;
-  transition: background 0.25s ease;
-}
-
-.ios-switch-on {
-  background: var(--accent-color, #4cd964);
-}
-
-.ios-switch-thumb {
-  position: absolute;
-  top: 4rpx;
-  left: 4rpx;
-  width: 32rpx;
-  height: 32rpx;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 2rpx 4rpx rgba(0,0,0,0.2);
-  transition: transform 0.25s ease;
-}
-
-.ios-switch-on .ios-switch-thumb {
-  transform: translateX(32rpx);
-}
-
-/* ── grid ── */
-.grid {
-  display: grid;
-  flex: 1;
-  align-content: start;
-}
-
-.cell {
-  position: relative;
-  padding-top: 100%;
-  transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
-}
-
-.cell:active {
-  transform: scale(0.95);
-}
-
-.cell-frame {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--cell-bg);
-  border-radius: var(--cell-border-radius);
-  overflow: hidden;
-  transition: background 0.3s ease, box-shadow 0.3s ease;
-}
-
-.cell-completed {
-  background: var(--completed-cell-bg);
-  box-shadow: 
-    0 4rpx 16rpx rgba(0, 0, 0, 0.08),
-    inset 0 2rpx 8rpx rgba(0, 0, 0, 0.06);
-  border: 1.5rpx solid rgba(0, 0, 0, 0.1);
-}
-
-.cell-bingo-glow {
-  animation: bingo-cell-glow 1.5s ease-in-out infinite alternate;
-}
-
-@keyframes bingo-cell-glow {
-  0% { filter: brightness(1); }
-  100% { filter: brightness(1.08); }
-}
-
-.cell-media {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-  z-index: 1;
-}
-
-.cell-photo {
-  width: 100%;
-  height: 100%;
-  display: block;
-}
-
-/* fit mode: illustration sits above the label area */
-.cell-illust-fit {
-  position: absolute;
-  top: 6%;
-  left: 8%;
-  right: 8%;
-  bottom: 24%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 1;
-}
-
-.cell-illust-img {
-  width: 100%;
-  height: 100%;
-}
-
-.cell-illust-grayscale {
-  filter: grayscale(100%);
-  -webkit-filter: grayscale(100%);
-}
-
-.cell-border {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  border: var(--cell-border-width) var(--cell-border-style) var(--border-color);
-  border-radius: var(--cell-border-radius);
-  box-sizing: border-box;
-  pointer-events: none;
-  z-index: 2;
-}
-
-.cell-border-edit {
-  border-style: dashed;
-  border-color: var(--accent-color);
-  border-width: 4rpx;
-}
-
-.cell-check {
-  position: absolute;
-  top: 6rpx;
-  right: 6rpx;
-  width: 26rpx;
-  height: 26rpx;
-  border-radius: 50%;
-  background: var(--check-color);
-  border: 2rpx solid #ffffff;
-  opacity: 0.85;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 3;
-  pointer-events: none;
-}
-.cell-check-icon {
-  font-size: 16rpx;
-  font-weight: bold;
-  color: #ffffff;
-  line-height: 1;
-}
-
-.cell-placeholder {
-  padding: 8rpx;
-  text-align: center;
-  z-index: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  left: 0;
-}
-
-.cell-label {
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--illust-pad, 6rpx) 8rpx;
-  border-radius: 0 0 var(--cell-border-radius) var(--cell-border-radius);
-  pointer-events: none;
-}
-
-.cell-label-photo {
-  background: var(--check-color);
-  opacity: 0.85;
-}
-
-.cell-label-illust {
-  background: rgba(255, 255, 255, 0.65);
-  backdrop-filter: blur(4px);
-}
-
-.cell-label-text {
-  font-size: var(--label-text-size, 22rpx);
-  font-weight: 900;
-  color: #ffffff;
-  letter-spacing: 2rpx;
-  text-shadow: 0 1rpx 4rpx rgba(0, 0, 0, 0.6);
-  text-align: center;
-  line-height: 1.2;
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  word-break: break-all;
-  max-width: 100%;
-}
-
-.cell-label-text-illust {
-  color: var(--text-color);
-  text-shadow: none;
-}
-
-.cell-text {
-  overflow: hidden;
-  font-size: var(--cell-text-size, 28rpx);
-  color: var(--text-color);
-  font-weight: 900;
-  letter-spacing: 2rpx;
-  word-break: break-all;
-  text-align: center;
-  line-height: 1.3;
-  white-space: pre-line;
-}
-
-.cell-hint {
-  display: block;
-  margin-top: 6rpx;
-  font-size: 20rpx;
-  color: var(--hint-color);
-}
-
-
-
-/* ── buttons ── */
-.btn-reset {
-  margin: 0;
-  padding: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-sizing: border-box;
-  line-height: 1;
-}
-
-.btn-reset::after {
-  border: none;
-}
-
-.mini-btn {
-  margin: 0;
-}
-
-.primary-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--btn-gradient, var(--btn-bg));
-  color: var(--btn-color);
-  font-size: 26rpx;
-  font-weight: 700;
-  border-radius: 999rpx;
-  height: 64rpx;
-  line-height: 64rpx;
-  padding: 0 24rpx;
-  white-space: nowrap;
-  box-shadow: 0 4rpx 16rpx rgba(0, 0, 0, 0.15);
-}
-
-/* ── settings button ── */
-.settings-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--cell-bg) !important;
-  color: var(--text-color) !important;
-  border: 2rpx solid var(--border-color) !important;
-  font-size: 22rpx;
-  font-weight: 700;
-  border-radius: 999rpx;
-  height: 56rpx;
-  line-height: 56rpx;
-  padding: 0 20rpx;
-  white-space: nowrap;
-  box-sizing: border-box;
-  letter-spacing: 2rpx;
-  transition: transform 0.15s ease, background 0.2s ease;
-  box-shadow: 3rpx 3rpx 0 var(--border-color);
-}
-
-.settings-button:active {
-  transform: scale(0.95) translate(1rpx, 1rpx);
-  box-shadow: 1rpx 1rpx 0 var(--border-color);
-}
-
-.settings-active {
-  background: var(--settings-bg) !important;
-  color: var(--settings-color) !important;
-  border-color: var(--settings-bg) !important;
-}
-
-.ghost-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 3rpx solid var(--ghost-border);
-  background: var(--ghost-bg);
-  color: var(--ghost-color);
-  font-size: 24rpx;
-  font-weight: 700;
-  border-radius: 999rpx;
-  height: 64rpx;
-  line-height: 64rpx;
-  padding: 0 24rpx;
-  white-space: nowrap;
-  box-sizing: border-box;
-}
-
-/* Small buttons inside the panel */
-.btn-sm {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 22rpx;
-  border-radius: 999rpx;
-  height: 48rpx;
-  line-height: 48rpx;
-  padding: 0 20rpx;
-  white-space: nowrap;
-  box-sizing: border-box;
-}
-
-.btn-sm.primary-btn {
-  background: var(--accent-color);
-  color: #ffffff;
-}
-
-.btn-sm.ghost-btn {
-  border: 3rpx solid var(--border-color);
-  background: var(--cell-bg);
-  color: var(--text-color);
-}
-
-.danger {
-  color: #b14b3c;
-  border-color: #f0b4a5;
-}
-
-/* ── settings overlay (word bank panel) ── */
-.settings-overlay {
-  position: fixed;
-  inset: 0;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  z-index: 10;
-}
-
-.overlay-backdrop {
-  position: absolute;
-  inset: 0;
-  background: rgba(61, 44, 32, 0.35);
-  animation: backdrop-fade-in 0.25s ease-out;
-}
-
-@keyframes backdrop-fade-in {
-  0% { opacity: 0; }
-  100% { opacity: 1; }
-}
-
-.settings-panel {
-  position: relative;
-  z-index: 1;
-  width: 100%;
-  max-height: 88vh;
-  background: var(--panel-gradient, var(--cell-bg));
-  border-radius: 28rpx 28rpx 0 0;
-  padding: 24rpx;
-  display: flex;
-  flex-direction: column;
-  gap: 16rpx;
-  animation: panel-slide-up 0.3s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
-}
-
-@keyframes panel-slide-up {
-  0% { transform: translateY(100%); }
-  100% { transform: translateY(0); }
-}
-
-.panel-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12rpx;
-  width: 100%;
-  box-sizing: border-box;
-}
-
-.panel-title {
-  font-size: 30rpx;
-  font-weight: 700;
-  color: var(--text-color);
-  flex: 1;
-}
-
-.close-icon {
-  width: 48rpx;
-  height: 48rpx;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 32rpx;
-  color: var(--hint-color);
-}
-
-.add-icon {
-  width: 56rpx;
-  height: 56rpx;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 40rpx;
-  font-weight: 300;
-  font-family: system-ui, -apple-system, sans-serif;
-  color: var(--accent-color);
-  border: 3rpx solid var(--border-color);
-  border-radius: 50%;
-  background: var(--cell-bg);
-  box-sizing: border-box;
-  flex-shrink: 0;
-}
-
-/* ── word bank ── */
-.bank-edit {
-  display: flex;
-  flex-direction: column;
-  gap: 12rpx;
-}
-
-.bank-add {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 12rpx;
-  align-items: center;
-}
-
-.bank-input {
-  width: 100%;
-  border: 3rpx solid var(--border-color);
-  background: var(--cell-bg);
-  border-radius: 999rpx;
-  padding: 0 24rpx;
-  height: 56rpx;
-  line-height: 56rpx;
-  font-size: 24rpx;
-  color: var(--text-color);
-  box-sizing: border-box;
-}
-
-.bank-textarea {
-  border-radius: 16rpx;
-  height: auto;
-  min-height: 56rpx;
-  line-height: 1.4;
-  padding: 12rpx 24rpx;
-}
-
-.bank-list {
-  max-height: 50vh;
-}
-
-.bank-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 8rpx;
-  border-bottom: 2rpx dashed var(--border-color);
-  gap: 12rpx;
-  min-height: 64rpx;
-}
-
-.bank-word {
-  font-size: 28rpx;
-  font-weight: 900;
-  color: var(--text-color);
-  flex: 1;
-  line-height: 64rpx;
-}
-
-.bank-on-board {
-  font-size: 20rpx;
-  color: #34a853;
-  background: rgba(52, 168, 83, 0.1);
-  padding: 2rpx 12rpx;
-  border-radius: 16rpx;
-  line-height: 36rpx;
-  flex-shrink: 0;
-}
-
-.bank-item-actions {
-  display: flex;
-  gap: 8rpx;
-}
-
-/* ── word picker ── */
-.word-picker-overlay {
-  position: fixed;
-  inset: 0;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  z-index: 20;
-}
-
-.word-picker-panel {
-  position: relative;
-  z-index: 1;
-  width: 100%;
-  background: var(--panel-gradient, var(--cell-bg));
-  border-radius: 24rpx 24rpx 0 0;
-  padding: 24rpx;
-  padding-bottom: calc(24rpx + var(--tabbar-content-height) + env(safe-area-inset-bottom));
-  max-height: 70vh;
-  display: flex;
-  flex-direction: column;
-  gap: 16rpx;
-  box-sizing: border-box;
-  animation: panel-slide-up 0.3s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
-}
-
-.word-search {
-  width: 100%;
-  border: 3rpx solid var(--border-color);
-  background: var(--cell-bg);
-  border-radius: 999rpx;
-  padding: 0 24rpx;
-  height: 64rpx;
-  line-height: 64rpx;
-  font-size: 26rpx;
-  color: var(--text-color);
-  box-sizing: border-box;
-}
-
-.picker-add {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 12rpx;
-  align-items: center;
-}
-
-.word-picker-list {
-  flex: 1;
-  max-height: 50vh;
-}
-
-.word-picker-item {
-  padding: 0 16rpx;
-  border-bottom: 2rpx dashed var(--border-color);
-  font-size: 26rpx;
-  color: var(--text-color);
-  height: 64rpx;
-  line-height: 64rpx;
-  box-sizing: border-box;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.word-picker-item:active {
-  background: #f0e4d4;
-}
-
-
-
-/* ── word editor ── */
-.word-editor-overlay {
-  position: fixed;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 12;
-}
-
-/* Photo privacy notice modal */
-.photo-notice-panel {
-  position: relative;
-  z-index: 1;
-  width: 80%;
-  max-width: 560rpx;
-  background: var(--panel-gradient, var(--cell-bg));
-  border-radius: 24rpx;
-  padding: 40rpx 32rpx;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 20rpx;
-  border: 3rpx solid var(--border-color);
-}
-
-.photo-notice-icon {
-  font-size: 64rpx;
-}
-
-.photo-notice-title {
-  font-size: 34rpx;
-  font-weight: 700;
-  color: var(--text-primary);
-}
-
-.photo-notice-content {
-  font-size: 26rpx;
-  color: var(--text-secondary);
-  text-align: center;
-  line-height: 1.6;
-  padding: 0 16rpx;
-}
-
-.photo-notice-checkbox {
-  display: flex;
-  align-items: center;
-  gap: 12rpx;
-  padding: 16rpx 0;
-}
-
-.checkbox-icon {
-  width: 36rpx;
-  height: 36rpx;
-  border: 2rpx solid var(--border-color);
-  border-radius: 6rpx;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 24rpx;
-  color: #fff;
-  transition: all 0.15s ease;
-}
-
-.checkbox-icon.checked {
-  background: var(--theme-primary, #ff6b6b);
-  border-color: var(--theme-primary, #ff6b6b);
-}
-
-.checkbox-label {
-  font-size: 26rpx;
-  color: var(--text-secondary);
-}
-
-.photo-notice-actions {
-  display: flex;
-  gap: 24rpx;
-  margin-top: 12rpx;
-  width: 100%;
-}
-
-.photo-notice-btn {
-  flex: 1;
-  height: 72rpx;
-  border-radius: 36rpx;
-  font-size: 28rpx;
-  font-weight: 600;
-  border: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.photo-notice-btn.cancel {
-  background: rgba(0, 0, 0, 0.05);
-  color: var(--text-secondary);
-}
-
-.photo-notice-btn.confirm {
-  background: var(--theme-primary, #ff6b6b);
-  color: #fff;
-}
-
-.share-panel {
-  position: relative;
-  z-index: 1;
-  width: 85%;
-  background: var(--panel-gradient, var(--cell-bg));
-  border-radius: 24rpx;
-  padding: 28rpx;
-  display: flex;
-  flex-direction: column;
-  gap: 20rpx;
-  border: 3rpx solid var(--border-color);
-}
-
-.share-desc {
-  font-size: 28rpx;
-  color: var(--text-color);
-  line-height: 1.5;
-  padding: 0 4rpx;
-}
-
-.share-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8rpx;
-}
-
-.share-label {
-  font-size: 24rpx;
-  color: var(--hint-color);
-  font-weight: 500;
-}
-
-.share-row {
-  display: flex;
-  align-items: center;
-  gap: 12rpx;
-}
-
-.share-input {
-  flex: 1;
-  font-size: 22rpx !important;
-}
-
-.word-editor-panel {
-  position: relative;
-  z-index: 1;
-  width: 80%;
-  background: var(--panel-gradient, var(--cell-bg));
-  border-radius: 24rpx;
-  padding: 24rpx;
-  display: flex;
-  flex-direction: column;
-  gap: 16rpx;
-  border: 3rpx solid var(--border-color);
-}
-
-.word-editor-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 12rpx;
-}
-
-.bingo-canvas {
-  position: fixed;
-  width: 1500px;
-  height: 1500px;
-  left: -9999px;
-  top: -9999px;
-}
-
-.polaroid-canvas {
-  position: fixed;
-  width: 1700px;
-  height: 2500px;
-  left: -9999px;
-  top: -9999px;
-}
-
-/* ── preview overlay ── */
-.preview-overlay {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: rgba(0, 0, 0, 0.75);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 32rpx;
-  z-index: 1000;
-  animation: preview-fade-in 0.25s ease-out;
-}
-
-@keyframes preview-fade-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-
-/* ── Polaroid preview (unified) ── */
-.polaroid-card {
-  width: 620rpx;
-  position: relative;
-  border-radius: 28rpx;
-  background-color: var(--canvas-bg, #f6f2ec);
-  box-shadow:
-    0 8rpx 40rpx rgba(0, 0, 0, 0.35),
-    0 2rpx 8rpx rgba(0, 0, 0, 0.15),
-    inset 0 1rpx 0 rgba(255, 255, 255, 0.8);
-  overflow: hidden;
-  animation: polaroid-drop 0.35s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
-  transform-origin: center center;
-}
-
-.polaroid-card-board {
-  width: 710rpx;
-  overflow: hidden;
-  animation: polaroid-drop-straight 0.35s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
-}
-
-@keyframes polaroid-drop {
-  0% { opacity: 0; transform: scale(0.7) translateY(-60rpx); }
-  100% { opacity: 1; transform: scale(1) translateY(0); }
-}
-
-@keyframes polaroid-drop-straight {
-  0% { opacity: 0; transform: scale(0.7) translateY(-60rpx); }
-  100% { opacity: 1; transform: scale(1) translateY(0); }
-}
-
-/* ── card style preview (canvas-rendered) ── */
-.card-preview-container {
-  position: relative;
-  width: 680rpx;
-  background: transparent;
-  animation: polaroid-drop-straight 0.35s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
-}
-
-.card-preview-image {
-  width: 680rpx;
-  height: auto;
-  display: block;
-  border-radius: 12rpx;
-  box-shadow: 0 8rpx 40rpx rgba(0, 0, 0, 0.35);
-}
-
-.card-preview-close {
-  position: absolute;
-  top: 8rpx;
-  right: 8rpx;
-  width: 52rpx;
-  height: 52rpx;
-  border-radius: 50%;
-  background: rgba(0, 0, 0, 0.45);
-  color: #fff;
-  font-size: 26rpx;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 10;
-}
-
-.polaroid-photo {
-  margin: 32rpx 32rpx 0;
-  aspect-ratio: 1;
-  overflow: hidden;
-  border-radius: 16rpx;
-  background: var(--canvas-cell-bg, #f0ede8);
-  box-shadow: inset 0 0 4rpx rgba(0, 0, 0, 0.06);
-  border: 3rpx solid rgba(0, 0, 0, 0.08);
-}
-
-.polaroid-photo-board {
-  aspect-ratio: auto;
-  margin: 32rpx 32rpx 0;
-  border-radius: 8rpx;
-  background: transparent;
-  box-shadow: none;
-}
-
-.polaroid-image {
-  width: 100%;
-  height: 100%;
-  display: block;
-  border-radius: 14rpx;
-}
-
-.polaroid-image-board {
-  height: auto;
-}
-
-.polaroid-footer {
-  padding: 28rpx 36rpx 36rpx;
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-}
-
-.polaroid-title {
-  font-size: 28rpx;
-  font-weight: 900;
-  color: var(--text-color);
-  letter-spacing: 2rpx;
-}
-
-.polaroid-watermark {
-  font-size: 22rpx;
-  color: var(--canvas-text-color, #c0b8ae);
-  opacity: 0.5;
-  letter-spacing: 1rpx;
-  white-space: nowrap;
-  font-style: italic;
-}
-
-.polaroid-footer-board {
-  flex-direction: column;
-  gap: 20rpx;
-}
-
-.polaroid-footer-left {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  width: 100%;
-}
-
-.polaroid-card-close {
-  position: absolute;
-  top: 8rpx;
-  right: 8rpx;
-  width: 52rpx;
-  height: 52rpx;
-  border-radius: 50%;
-  background: rgba(0, 0, 0, 0.45);
-  color: #fff;
-  font-size: 26rpx;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 10;
-}
-
-.polaroid-actions {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin-top: 0;
-}
-
-.polaroid-action-btn {
-  padding: 16rpx 40rpx;
-  border-radius: 999rpx;
-  font-size: 28rpx;
-  font-weight: 600;
-  letter-spacing: 2rpx;
-}
-
-.polaroid-action-save {
-  background: rgba(255, 255, 255, 0.92);
-  color: #3a3a3a;
-  box-shadow: 0 4rpx 16rpx rgba(0, 0, 0, 0.2);
-}
-
-.polaroid-close {
-  margin-top: 12rpx;
-  width: 72rpx;
-  height: 72rpx;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.2);
-  color: #fff;
-  font-size: 36rpx;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 2rpx solid rgba(255, 255, 255, 0.4);
-}
-
-/* ── preview gallery swiper ── */
-.preview-swiper {
-  width: 100%;
-  height: 72vh;
-}
-
-.preview-swiper-item {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 100%;
-}
-
-
-.unexposed-film {
-  margin: 32rpx 32rpx 0;
-  aspect-ratio: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 16rpx;
-  background: linear-gradient(
-    160deg,
-    #1a2d2d 0%,
-    #1c2828 40%,
-    #212e2a 70%,
-    #1e2926 100%
-  );
-  box-shadow: inset 0 0 30rpx rgba(0, 0, 0, 0.3);
-}
-
-.unexposed-title {
-  font-size: 34rpx;
-  font-weight: 500;
-  color: rgba(255, 255, 255, 0.35);
-  text-align: center;
-  padding: 40rpx;
-  line-height: 1.6;
-  letter-spacing: 2rpx;
-}
-
-.preview-indicator {
-  font-size: 26rpx;
-  color: rgba(255, 255, 255, 0.7);
-  text-align: center;
-  margin-top: 8rpx;
-  letter-spacing: 2rpx;
-}
-
-/* ── preview toggle hint ── */
-.toggle-hint {
-  position: absolute;
-  bottom: 80rpx;
-  left: 0;
-  right: 0;
-  display: flex;
-  justify-content: center;
-  pointer-events: none;
-}
-
-.toggle-hint-text {
-  font-size: 24rpx;
-  color: rgba(255, 255, 255, 0.9);
-  background: rgba(0, 0, 0, 0.4);
-  padding: 8rpx 24rpx;
-  border-radius: 24rpx;
-}
-
-/* ── preview navigation arrows ── */
-.preview-arrow {
-  position: fixed;
-  top: 45%;
-  transform: translateY(-50%);
-  width: 80rpx;
-  height: 140rpx;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 68rpx;
-  color: rgba(255, 255, 255, 0.25);
-  z-index: 1010;
-}
-
-.preview-arrow-left {
-  left: -8rpx;
-}
-
-.preview-arrow-right {
-  right: -8rpx;
-}
-
-/* ── skeleton loading ── */
-.skeleton-cell {
-  background: var(--skeleton-bg, #e0e0e0);
-  overflow: hidden;
-}
-
-.skeleton-shimmer {
-  position: absolute;
-  top: 0;
-  left: -100%;
-  width: 100%;
-  height: 100%;
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    rgba(255, 255, 255, 0.35) 50%,
-    transparent 100%
-  );
-  animation: shimmer 1.5s ease infinite;
-}
-
-@keyframes shimmer {
-  0% { left: -100%; }
-  100% { left: 200%; }
-}
-
-/* ── edit mode bottom bar ── */
-.edit-bottom-bar {
-  position: fixed;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  display: flex;
-  gap: 20rpx;
-  padding: 20rpx 32rpx;
-  padding-bottom: calc(20rpx + var(--tabbar-content-height) + env(safe-area-inset-bottom));
-  background: var(--panel-gradient, var(--cell-bg));
-  border-top: 2rpx solid var(--border-color);
-  border-radius: 24rpx 24rpx 0 0;
-  z-index: 10;
-  animation: panel-slide-up 0.25s ease-out forwards;
-}
-
-.edit-bar-btn {
-  flex: 1;
-  height: 80rpx;
-  line-height: 80rpx;
-  text-align: center;
-  border-radius: 999rpx;
-  font-size: 28rpx;
-  font-weight: 700;
-  letter-spacing: 2rpx;
-}
-
-.edit-bar-btn.primary-style {
-  background: var(--btn-gradient, var(--btn-bg));
-  color: var(--btn-color);
-  box-shadow: 0 4rpx 16rpx rgba(0, 0, 0, 0.15);
-}
-
-.edit-bar-btn.ghost-style {
-  background: var(--ghost-bg);
-  color: var(--ghost-color);
-  border: 3rpx solid var(--ghost-border);
-}
-
-.edit-mode-badge {
-  font-size: 22rpx;
-  font-weight: 600;
-  color: var(--accent-color);
-  letter-spacing: 2rpx;
-  animation: badge-blink 1.5s ease-in-out infinite;
-}
-
-@keyframes badge-blink {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.5; }
-}
-
-/* ── Board Switcher Popup ── */
-.board-switcher-overlay {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 99;
-}
-
-/* Dropdown board switcher */
-.board-name-row {
-  position: relative;
-}
-
-.board-name-arrow {
-  transition: transform 0.2s ease;
-}
-.arrow-up {
-  transform: rotate(180deg);
-}
-
-.board-dropdown {
-  position: absolute;
-  top: calc(100% + 8rpx);
-  left: 0;
-  min-width: 280rpx;
-  background: var(--cell-bg, #fff);
-  border-radius: 16rpx;
-  box-shadow: 0 8rpx 32rpx rgba(0, 0, 0, 0.12);
-  z-index: 100;
-  overflow: hidden;
-  animation: dropdown-fade 0.15s ease;
-}
-
-@keyframes dropdown-fade {
-  from { opacity: 0; transform: translateY(-8rpx); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-.dropdown-board-item {
-  padding: 18rpx 28rpx;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16rpx;
-  border-bottom: 1rpx solid var(--border-color, #f0f0f0);
-}
-.dropdown-board-item:last-child {
-  border-bottom: none;
-}
-.dropdown-board-item:active {
-  background: rgba(0, 0, 0, 0.04);
-}
-
-.dropdown-create {
-  /* left-aligned: 创建卡片 on the left, size on the right */
-}
-.dropdown-create-text {
-  font-size: 24rpx;
-  font-weight: 400;
-  color: var(--text-color, #333);
-}
-.dropdown-create-row {
-  display: flex;
-  flex-direction: column;
-}
-
-/* card action rows (管理/创建/编辑/预览/分享/发布) folded in from the old
-   settings menu — left-aligned, sharing the board-item row styling */
-.dropdown-action {
-  justify-content: flex-start;
-}
-.dropdown-action-top {
-  border-top: 1rpx solid var(--border-color, #eee);
-}
-.dropdown-action-text {
-  font-size: 24rpx;
-  font-weight: 400;
-  color: var(--text-color, #333);
-}
-/* only 管理全部卡片 is emphasized */
-.dropdown-action-text-strong {
-  font-weight: 700;
-}
-.dropdown-action-disabled .dropdown-action-text {
-  color: var(--hint-color, #999);
-  opacity: 0.6;
-}
+.page { background: var(--page-bg); height: 100%; box-sizing: border-box; display: flex; flex-direction: column; font-family: 'PingFang SC', 'SF Pro Display', 'Helvetica Neue', 'Inter', sans-serif; color: var(--text-color); overflow: hidden; }
+.header { display: flex; flex-direction: column; flex-shrink: 0; gap: 8rpx; padding: 0 20rpx 18rpx; background: rgba(255, 255, 255, 0.35); backdrop-filter: blur(16px); border-bottom: 1rpx solid rgba(0, 0, 0, 0.06); }
+.header-top { display: flex; align-items: center; }
+.title-art { font-size: 44rpx; font-weight: 900; color: var(--text-color); letter-spacing: 3rpx; margin-top: 12rpx; white-space: nowrap; }
+.header-row { display: flex; align-items: center; justify-content: space-between; gap: 12rpx; }
+.header-subtitle-row { margin-top: -4rpx; }
+.title-subtitle { font-size: 24rpx; color: var(--hint-color); opacity: 0.7; letter-spacing: 2rpx; }
+.edit-mode-badge { font-size: 22rpx; font-weight: 700; color: var(--accent-color); }
+.header-controls-row { margin-top: 6rpx; }
+.board-controls-left { display: flex; align-items: center; gap: 10rpx; min-width: 0; flex: 1; }
+.board-title-pill { display: inline-flex; align-items: center; gap: 8rpx; max-width: 380rpx; padding: 8rpx 16rpx; border-radius: 14rpx; background: rgba(255, 255, 255, 0.75); border: 1rpx solid rgba(0, 0, 0, 0.1); }
+.board-title-text { font-size: 26rpx; font-weight: 700; color: var(--text-color); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-title-arrow { font-size: 26rpx; color: var(--hint-color); line-height: 1; }
+.sync-pill { display: inline-flex; align-items: center; padding: 6rpx 14rpx; border-radius: 999rpx; background: rgba(230, 126, 34, 0.12); border: 1rpx solid rgba(230, 126, 34, 0.35); flex-shrink: 0; }
+.sync-pill-error { background: rgba(177, 75, 60, 0.12); border-color: rgba(177, 75, 60, 0.4); }
+.sync-pill-text { font-size: 20rpx; font-weight: 600; color: #b45309; }
+.sync-pill-error .sync-pill-text { color: #b14b3c; }
+.edit-toggle-btn { padding: 8rpx 22rpx; border-radius: 999rpx; background: var(--cell-bg); border: 2rpx solid var(--border-color); flex-shrink: 0; }
+.edit-toggle-active, .tool-chip-done, .size-chip-active { background: var(--btn-bg); border-color: var(--btn-bg); }
+.edit-toggle-text { font-size: 24rpx; font-weight: 700; color: var(--text-color); }
+.edit-toggle-active .edit-toggle-text, .tool-chip-done-text, .size-chip-active .size-chip-text { color: var(--btn-color); }
+.edit-toolbar { display: flex; flex-direction: column; gap: 12rpx; margin-top: 8rpx; padding-top: 12rpx; border-top: 1rpx dashed rgba(0, 0, 0, 0.08); }
+.edit-toolbar-row { display: flex; align-items: center; justify-content: space-between; gap: 10rpx; }
+.tool-chip { padding: 10rpx 18rpx; border-radius: 999rpx; background: var(--cell-bg); border: 2rpx solid var(--border-color); display: inline-flex; align-items: center; justify-content: center; }
+.tool-chip-accent { background: #f5f2ee; border-color: #dcd4c6; }
+.tool-chip-danger { background: rgba(177, 75, 60, 0.08); border-color: rgba(177, 75, 60, 0.3); }
+.tool-chip-text, .size-chip-text { font-size: 22rpx; font-weight: 700; color: var(--text-color); }
+.tool-chip-danger-text { font-size: 22rpx; font-weight: 600; color: #b14b3c; }
+.tool-chip-done-text { font-size: 22rpx; font-weight: 700; }
+.size-switcher { display: flex; align-items: center; gap: 8rpx; }
+.size-chip { padding: 8rpx 16rpx; border-radius: 12rpx; background: var(--cell-bg); border: 2rpx solid var(--border-color); }
+.size-chip-disabled { opacity: 0.5; }
+.progress-row { display: flex; align-items: center; gap: 14rpx; padding-top: 6rpx; }
+.progress-label, .progress-status { font-size: 22rpx; color: var(--hint-color); white-space: nowrap; }
+.progress-current { font-size: 26rpx; font-weight: 800; color: var(--text-color); }
+.progress-track { flex: 1; height: 10rpx; background: rgba(0, 0, 0, 0.08); border-radius: 8rpx; overflow: hidden; }
+.progress-fill { height: 100%; background: linear-gradient(90deg, #3b4cc0 0%, #4c6ef5 100%); border-radius: 8rpx; transition: width 0.35s ease; }
+.progress-status-done { color: var(--text-color); font-weight: 700; }
+.grid-area { flex: 1; display: flex; flex-direction: column; padding-top: 20rpx; min-height: 0; }
+.empty-board { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16rpx; }
+.empty-board-title { font-size: 32rpx; font-weight: 800; color: var(--text-color); }
+.empty-board-sub { font-size: 24rpx; color: var(--hint-color); }
+.empty-create-btn { margin-top: 12rpx; padding: 18rpx 40rpx; border-radius: 999rpx; background: var(--btn-bg); }
+.empty-create-text { font-size: 26rpx; font-weight: 700; color: var(--btn-color); }
+.grid { display: grid; align-content: start; }
+.cell { position: relative; padding-top: 100%; transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1); }
+.cell:active { transform: scale(0.95); }
+.cell-frame { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: var(--cell-bg); border-radius: var(--cell-border-radius); overflow: hidden; }
+.cell-completed { background: var(--completed-cell-bg); box-shadow: 0 4rpx 14rpx rgba(0, 0, 0, 0.08); }
+.cell-media { position: absolute; inset: 0; overflow: hidden; z-index: 1; }
+.cell-photo, .cell-illust-img { width: 100%; height: 100%; display: block; }
+.cell-illust-fit { position: absolute; top: 6%; left: 8%; right: 8%; bottom: 24%; display: flex; align-items: center; justify-content: center; }
+.cell-illust-grayscale { filter: grayscale(100%); -webkit-filter: grayscale(100%); }
+.cell-placeholder { position: absolute; inset: 0; padding: 8rpx; display: flex; align-items: center; justify-content: center; text-align: center; }
+.cell-text { font-size: var(--cell-text-size, 24rpx); color: var(--text-color); font-weight: 800; line-height: 1.25; word-break: break-all; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.cell-border { position: absolute; inset: 0; border: var(--cell-border-width) var(--cell-border-style) var(--border-color); border-radius: var(--cell-border-radius); box-sizing: border-box; pointer-events: none; z-index: 2; }
+.cell-border-edit { border-style: dashed; border-color: var(--accent-color); border-width: 4rpx; }
+.cell-label { position: absolute; bottom: 0; left: 0; right: 0; z-index: 2; display: flex; align-items: center; justify-content: center; padding: var(--illust-pad, 6rpx) 6rpx; pointer-events: none; }
+.cell-label-photo { background: var(--check-color); opacity: 0.88; }
+.cell-label-illust { background: rgba(255, 255, 255, 0.72); }
+.cell-label-text { font-size: var(--label-text-size, 18rpx); font-weight: 800; color: #ffffff; text-align: center; line-height: 1.2; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; word-break: break-all; }
+.cell-label-text-illust { color: var(--text-color); }
+.cell-meta-dot { position: absolute; top: 8rpx; left: 8rpx; width: 12rpx; height: 12rpx; border-radius: 50%; background: #f59e0b; border: 2rpx solid #ffffff; z-index: 3; pointer-events: none; }
+.cell-check { position: absolute; top: 6rpx; right: 6rpx; width: 26rpx; height: 26rpx; border-radius: 50%; background: var(--check-color); border: 2rpx solid #ffffff; display: flex; align-items: center; justify-content: center; z-index: 3; pointer-events: none; }
+.cell-check-icon { font-size: 16rpx; font-weight: 700; color: #ffffff; line-height: 1; }
+.skeleton-cell { background: var(--skeleton-bg, #e0e0e0); }
+.skeleton-shimmer { position: absolute; top: 0; left: -100%; width: 100%; height: 100%; background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.35) 50%, transparent 100%); animation: shimmer 1.5s ease infinite; }
+@keyframes shimmer { 0% { left: -100%; } 100% { left: 200%; } }
+.bottom-bar { flex-shrink: 0; display: flex; gap: 16rpx; padding: 18rpx 8rpx 22rpx; }
+.bottom-btn { flex: 1; height: 80rpx; line-height: 80rpx; border-radius: 999rpx; display: flex; align-items: center; justify-content: center; font-size: 26rpx; font-weight: 700; margin: 0; padding: 0; box-sizing: border-box; }
+.bottom-btn::after { border: none; }
+.bottom-btn-secondary { background: var(--ghost-bg); border: 2rpx solid var(--ghost-border); }
+.bottom-btn-secondary-text { font-size: 26rpx; font-weight: 700; color: var(--ghost-color); }
+.bottom-btn-primary { background: var(--btn-gradient, var(--btn-bg)); color: var(--btn-color); }
 </style>
-<!-- trigger -->

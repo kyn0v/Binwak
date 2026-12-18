@@ -36,6 +36,53 @@ describe('useMilestoneToast', () => {
     expect(m.milestoneToast.value).toEqual({ emoji: '🔥', msg: 'second' })
   })
 
+  it('cancels the inner EXIT_MS timer when a new toast arrives mid-exit (no race)', () => {
+    const m = useMilestoneToast()
+    m.showMilestone('🚶', 'first')
+
+    // First toast enters the 400ms exit animation at t = 2500ms.
+    vi.advanceTimersByTime(2500)
+    expect(m.milestoneExiting.value).toBe(true)
+
+    // 100ms into the exit animation, a second toast replaces it.
+    vi.advanceTimersByTime(100)
+    m.showMilestone('✨', 'second')
+    expect(m.milestoneExiting.value).toBe(false)
+    expect(m.milestoneToast.value).toEqual({ emoji: '✨', msg: 'second' })
+
+    // Advance past the first toast's old EXIT_MS deadline (+300ms -> +500ms):
+    // the second toast must remain visible and not exiting.
+    vi.advanceTimersByTime(500)
+    expect(m.milestoneExiting.value).toBe(false)
+    expect(m.milestoneToast.value).toEqual({ emoji: '✨', msg: 'second' })
+
+    // Full 2500ms visible window for the second toast (already elapsed 500ms).
+    vi.advanceTimersByTime(2000)
+    expect(m.milestoneExiting.value).toBe(true)
+    expect(m.milestoneToast.value).toEqual({ emoji: '✨', msg: 'second' })
+
+    // Clears after its own 400ms exit animation.
+    vi.advanceTimersByTime(400)
+    expect(m.milestoneToast.value).toBeNull()
+    expect(m.milestoneExiting.value).toBe(false)
+  })
+
+  it('dismissMilestone clears both active and exiting timers immediately', () => {
+    const m = useMilestoneToast()
+    m.showMilestone('🎉', 'bingo')
+    vi.advanceTimersByTime(2500)
+    expect(m.milestoneExiting.value).toBe(true)
+
+    m.dismissMilestone()
+    expect(m.milestoneToast.value).toBeNull()
+    expect(m.milestoneExiting.value).toBe(false)
+
+    // Showing another toast right after dismiss is not prematurely cleared.
+    m.showMilestone('📌', 'fresh')
+    vi.advanceTimersByTime(500)
+    expect(m.milestoneToast.value).toEqual({ emoji: '📌', msg: 'fresh' })
+  })
+
   it('fires the first-completion milestone exactly once', () => {
     const m = useMilestoneToast()
     m.showProgressToast(1, 16)

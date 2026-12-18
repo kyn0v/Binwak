@@ -5,17 +5,60 @@
  *   Background — full canvas: paper texture + shadows
  *   Header     — reserved, currently empty
  *   Board      — bingo grid image + border + film holes
- *   Footer     — title, subtitle, separator, date/week, watermark
+ *   Footer     — fitted title, separator, date/week, optional restrained Binwak stamp
  */
-import type { CardStyleDefinition, CardRenderContext, CardRenderOptions } from './types'
+import type {
+  Canvas2DContextLike,
+  CanvasNodeLike,
+  CardRenderContext,
+  CardRenderData,
+  CardStyleDefinition,
+} from './types'
 import { roundRect, loadCanvasImage, drawNoiseTile, formatWeekString } from './helpers'
 
-function hexToRgba(hex: string, alpha: number): string {
-  const h = hex.replace('#', '')
-  const r = parseInt(h.substring(0, 2), 16)
-  const g = parseInt(h.substring(2, 4), 16)
-  const b = parseInt(h.substring(4, 6), 16)
-  return `rgba(${r},${g},${b},${alpha})`
+const FALLBACK_RGB = { r: 34, g: 34, b: 34 } as const
+
+/**
+ * Convert a 3-digit (#RGB) or 6-digit (#RRGGBB) hex color to rgba(...).
+ * Gracefully falls back to neutral ink for invalid/non-hex input (never produces NaN).
+ */
+export function hexToRgba(hex: string, alpha: number): string {
+  const safeAlpha = Number.isFinite(alpha) ? Math.min(Math.max(alpha, 0), 1) : 1
+  const normalized = typeof hex === 'string' ? hex.trim().replace(/^#/, '') : ''
+
+  if (/^[0-9a-fA-F]{3}$/.test(normalized)) {
+    const r = parseInt(normalized[0] + normalized[0], 16)
+    const g = parseInt(normalized[1] + normalized[1], 16)
+    const b = parseInt(normalized[2] + normalized[2], 16)
+    return `rgba(${r},${g},${b},${safeAlpha})`
+  }
+
+  if (/^[0-9a-fA-F]{6}$/.test(normalized)) {
+    const r = parseInt(normalized.substring(0, 2), 16)
+    const g = parseInt(normalized.substring(2, 4), 16)
+    const b = parseInt(normalized.substring(4, 6), 16)
+    return `rgba(${r},${g},${b},${safeAlpha})`
+  }
+
+  return `rgba(${FALLBACK_RGB.r},${FALLBACK_RGB.g},${FALLBACK_RGB.b},${safeAlpha})`
+}
+
+/**
+ * Truncate single-line text with a trailing ellipsis so it fits inside maxWidth.
+ */
+export function fitSingleLineText(
+  ctx: Pick<Canvas2DContextLike, 'measureText'>,
+  text: string,
+  maxWidth: number,
+): string {
+  if (maxWidth <= 0) return ''
+  if (ctx.measureText(text).width <= maxWidth) return text
+
+  const chars = Array.from(text)
+  while (chars.length > 0 && ctx.measureText(`${chars.join('')}…`).width > maxWidth) {
+    chars.pop()
+  }
+  return `${chars.join('')}…`
 }
 
 /** Region descriptor: y position and available height */
@@ -27,12 +70,12 @@ interface Region {
 // ── Background ──────────────────────────────────────────────
 
 function drawBackground(
-  ctx: CanvasRenderingContext2D,
+  ctx: Canvas2DContextLike,
   cardW: number,
   cardH: number,
   cornerR: number,
   bg: string,
-) {
+): void {
   // Paper gradient
   const grad = ctx.createLinearGradient(0, 0, cardW * 0.3, cardH)
   grad.addColorStop(0, bg)
@@ -86,27 +129,27 @@ function drawBackground(
 // ── Header (reserved) ───────────────────────────────────────
 
 function drawHeader(
-  _ctx: CanvasRenderingContext2D,
+  _ctx: Canvas2DContextLike,
   _region: Region,
   _cardW: number,
   _padSide: number,
   _textColor: string,
-) {
+): void {
   // Reserved for future use
 }
 
 // ── Board ───────────────────────────────────────────────────
 
 async function drawBoard(
-  ctx: CanvasRenderingContext2D,
-  canvas: any,
+  ctx: Canvas2DContextLike,
+  canvas: CanvasNodeLike,
   region: Region,
   cardW: number,
   padSide: number,
   bg: string,
   textColor: string,
   boardImagePath: string,
-) {
+): Promise<void> {
   const boardW = cardW - padSide * 2
   const boardH = boardW
   const imgR = 8
@@ -153,37 +196,88 @@ async function drawBoard(
   ctx.restore()
 }
 
+// ── Brand Stamp (optional right-side Polaroid footer badge) ─
+
+function drawBrandStamp(
+  ctx: Canvas2DContextLike,
+  right: number,
+  topY: number,
+  textColor: string,
+): { stampX: number; stampW: number } {
+  const stampW = 248
+  const stampH = 92
+  const stampX = right - stampW
+  const stampY = topY + 6
+
+  ctx.save()
+
+  // Restrained low-contrast frame
+  roundRect(ctx, stampX, stampY, stampW, stampH, 12)
+  ctx.fillStyle = hexToRgba(textColor, 0.04)
+  ctx.fill()
+  ctx.strokeStyle = hexToRgba(textColor, 0.2)
+  ctx.lineWidth = 2
+  ctx.stroke()
+
+  // Minimal 3x3 bingo mini-code grid on the left inside the stamp
+  const gridOriginX = stampX + 18
+  const gridOriginY = stampY + 19
+  const tile = 14
+  const tileGap = 6
+  for (let row = 0; row < 3; row += 1) {
+    for (let col = 0; col < 3; col += 1) {
+      const tx = gridOriginX + col * (tile + tileGap)
+      const ty = gridOriginY + row * (tile + tileGap)
+      const isDiag = row === col
+      roundRect(ctx, tx, ty, tile, tile, 3)
+      ctx.fillStyle = hexToRgba(textColor, isDiag ? 0.42 : 0.14)
+      ctx.fill()
+    }
+  }
+
+  // Brand mark + subtle caption on the right inside the stamp
+  const textX = gridOriginX + 3 * tile + 2 * tileGap + 18
+  ctx.fillStyle = hexToRgba(textColor, 0.62)
+  ctx.font = 'bold 28px sans-serif'
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  ctx.fillText('Binwak', textX, stampY + 18)
+
+  ctx.fillStyle = hexToRgba(textColor, 0.38)
+  ctx.font = '18px monospace'
+  ctx.fillText('CITYWALK', textX, stampY + 54)
+
+  ctx.restore()
+  return { stampX, stampW }
+}
+
 // ── Footer ──────────────────────────────────────────────────
 
 function drawFooter(
-  ctx: CanvasRenderingContext2D,
+  ctx: Canvas2DContextLike,
   region: Region,
   cardW: number,
   padSide: number,
   textColor: string,
   title: string,
   watermark: string,
-) {
+  showBrandBadge: boolean,
+): void {
   const left = padSide + 10
   const right = cardW - padSide - 10
+  const maxFooterWidth = right - left
   let curY = region.y
 
   // Separator line position
   const sepY = curY + 110
 
-  // Title (left, bottom-aligned to separator)
+  // Title (left, bottom-aligned to separator, truncated with ellipsis so it never overflows)
   ctx.fillStyle = textColor
   ctx.font = 'bold 64px sans-serif'
   ctx.textAlign = 'left'
   ctx.textBaseline = 'bottom'
-  ctx.fillText(title || 'Binwak', left, sepY - 30)
-
-  // Brand tag (right, bottom-aligned to separator)
-  // ctx.fillStyle = hexToRgba(textColor, 0.6)
-  // ctx.font = '48px sans-serif'
-  // ctx.textAlign = 'right'
-  // ctx.textBaseline = 'bottom'
-  // ctx.fillText('「Binwak」', right, sepY - 20)
+  const fittedTitle = fitSingleLineText(ctx, title || 'Binwak', maxFooterWidth)
+  ctx.fillText(fittedTitle, left, sepY - 30)
 
   // Separator line
   ctx.strokeStyle = hexToRgba(textColor, 0.18)
@@ -210,12 +304,21 @@ function drawFooter(
   ctx.font = '40px monospace'
   ctx.fillText(weekStr, left, curY + 56)
 
-  // Watermark (right)
-  ctx.fillStyle = hexToRgba(textColor, 0.55)
-  ctx.font = 'italic 48px sans-serif'
-  ctx.textAlign = 'right'
-  ctx.textBaseline = 'top'
-  ctx.fillText(watermark, right, curY + 26)
+  // Right-side brand badge / stamp (omitted when showBrandBadge === false for pure export)
+  if (showBrandBadge) {
+    const { stampX } = drawBrandStamp(ctx, right, curY, textColor)
+    if (watermark) {
+      ctx.fillStyle = hexToRgba(textColor, 0.45)
+      ctx.font = 'italic 36px sans-serif'
+      ctx.textAlign = 'right'
+      ctx.textBaseline = 'top'
+      const maxWatermarkWidth = Math.max(0, stampX - left - 360)
+      if (maxWatermarkWidth > 80) {
+        const fittedWatermark = fitSingleLineText(ctx, watermark, maxWatermarkWidth)
+        ctx.fillText(fittedWatermark, stampX - 28, curY + 34)
+      }
+    }
+  }
 }
 
 // ── Card style definition ───────────────────────────────────
@@ -228,9 +331,9 @@ export const polaroidStyle: CardStyleDefinition = {
   canvasWidth: 1700,
   canvasHeight: 1950,
 
-  async render(rctx: CardRenderContext, opts: CardRenderOptions) {
+  async render(rctx: CardRenderContext, opts: CardRenderData): Promise<void> {
     const { canvas, ctx, width: cardW, height: cardH } = rctx
-    const { boardImagePath, title, watermark, colors } = opts
+    const { boardImagePath, title, watermark, colors, showBrandBadge } = opts
 
     const bg = colors.bg || '#EFE2C8'
     const textColor = colors.textColor || '#3D2E1E'
@@ -253,6 +356,15 @@ export const polaroidStyle: CardStyleDefinition = {
     drawBackground(ctx, cardW, cardH, cornerR, bg)
     drawHeader(ctx, header, cardW, padSide, textColor)
     await drawBoard(ctx, canvas, board, cardW, padSide, bg, textColor, boardImagePath)
-    drawFooter(ctx, footer, cardW, padSide, textColor, title, watermark)
+    drawFooter(
+      ctx,
+      footer,
+      cardW,
+      padSide,
+      textColor,
+      title,
+      watermark,
+      showBrandBadge !== false,
+    )
   },
 }

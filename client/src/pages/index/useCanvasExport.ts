@@ -3,19 +3,21 @@
  * Handles building the bingo card image on canvas and saving to album.
  */
 import { type Ref, nextTick, ref } from 'vue'
-import type { CardStyleDefinition, CardRenderOptions } from './cardStyles/types'
+import type {
+  Canvas2DContextLike,
+  CanvasImageLike,
+  CanvasNodeLike,
+  CardRenderData,
+  CardStyleDefinition,
+  CellLike,
+} from './cardStyles/types'
 import { roundRect, loadCanvasImage, wrapText } from './cardStyles/helpers'
 import { EXPORT_CANVAS_SIZE } from '@/config/limits'
 import { STORAGE_KEYS } from '@/config/storageKeys'
+import { getPlatform, type SaveToAlbumResult } from '@/platform'
 import { safeGet } from '@/utils/safeStorage'
 
-type BingoCell = {
-  id: number
-  title: string
-  imagePath?: string
-  illustrationPath?: string
-  completed: boolean
-}
+export const MAX_LOCAL_PATH_CACHE_SIZE = 60
 
 type ThemeValue = {
   canvasBg: string
@@ -29,31 +31,81 @@ type ThemeValue = {
   cellBorderRadius: string
 }
 
+interface SelectorNodeEntry {
+  node?: CanvasNodeLike
+}
+
+interface CanvasExportOptions {
+  canvas: CanvasNodeLike
+  destWidth: number
+  destHeight: number
+  success: (res: { tempFilePath: string }) => void
+  fail: (err: unknown) => void
+}
+
 // ── canvas helpers ──
 
-function getCanvas2D(id: string, width: number, height?: number): Promise<{ canvas: any; ctx: any }> {
+function getCanvas2D(
+  id: string,
+  width: number,
+  height?: number,
+): Promise<{ canvas: CanvasNodeLike; ctx: Canvas2DContextLike }> {
   const h = height ?? width
   return new Promise((resolve, reject) => {
     const query = uni.createSelectorQuery()
     query
       .select(`#${id}`)
       .fields({ node: true, size: true }, () => {})
-      .exec((res: any) => {
-        if (!res?.[0]?.node) {
+      .exec((res: unknown) => {
+        const entries = Array.isArray(res) ? (res as SelectorNodeEntry[]) : []
+        const canvas = entries[0]?.node
+        if (!canvas) {
           reject(new Error(`canvas #${id} not found`))
           return
         }
-        const canvas = res[0].node
         canvas.width = width
         canvas.height = h
         const ctx = canvas.getContext('2d')
+        if (!ctx) {
+          reject(new Error(`canvas #${id} 2D context unavailable`))
+          return
+        }
         resolve({ canvas, ctx })
       })
   })
 }
 
-// Module-level cache: remote URL → local temp path (survives across preview calls)
+function exportCanvasToTempFile(
+  canvas: CanvasNodeLike,
+  destWidth: number,
+  destHeight: number,
+): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const exportFn = uni.canvasToTempFilePath as unknown as (opts: CanvasExportOptions) => void
+    exportFn({
+      canvas,
+      destWidth,
+      destHeight,
+      success: (res) => resolve(res.tempFilePath),
+      fail: reject,
+    })
+  })
+}
+
+// Module-level LRU cache: remote URL → local temp path (capped to bound memory)
 const _localPathCache = new Map<string, string>()
+
+function setLocalPathCache(key: string, localPath: string): void {
+  if (_localPathCache.has(key)) {
+    _localPathCache.delete(key)
+  }
+  while (_localPathCache.size >= MAX_LOCAL_PATH_CACHE_SIZE) {
+    const oldestKey = _localPathCache.keys().next().value
+    if (oldestKey === undefined) break
+    _localPathCache.delete(oldestKey)
+  }
+  _localPathCache.set(key, localPath)
+}
 
 /** Strip query string for stable cache keys (OSS signed URLs change params each time) */
 function cacheKey(url: string): string {
@@ -66,13 +118,16 @@ function resolveLocalPath(src: string): Promise<string> {
   if (!src.startsWith('http')) return Promise.resolve(src)
   const key = cacheKey(src)
   const cached = _localPathCache.get(key)
-  if (cached) return Promise.resolve(cached)
+  if (cached) {
+    setLocalPathCache(key, cached)
+    return Promise.resolve(cached)
+  }
   return new Promise((resolve) => {
     uni.downloadFile({
       url: src,
       success: (res) => {
         if (res.statusCode === 200 && res.tempFilePath) {
-          _localPathCache.set(key, res.tempFilePath)
+          setLocalPathCache(key, res.tempFilePath)
           resolve(res.tempFilePath)
         } else {
           resolve(src) // fallback
@@ -90,34 +145,58 @@ let _preWarmPromise: Promise<void> | null = null
  * Pre-warm the local path cache for a list of remote URLs.
  * Call this after illustrations are loaded so the first preview is fast.
  */
-export function preWarmLocalPaths(urls: string[]) {
-  const toResolve = urls.filter(u => u && u.startsWith('http') && !_localPathCache.has(cacheKey(u)))
+export function preWarmLocalPaths(urls: string[]): void {
+  const toResolve = urls.filter(
+    (u) => u && u.startsWith('http') && !_localPathCache.has(cacheKey(u)),
+  )
   if (toResolve.length === 0) return
   const batchSize = 6
   let chain = Promise.resolve()
   for (let i = 0; i < toResolve.length; i += batchSize) {
     const batch = toResolve.slice(i, i + batchSize)
-    chain = chain.then(() => Promise.all(batch.map(u => resolveLocalPath(u))).then(() => {}))
+    chain = chain.then(() => Promise.all(batch.map((u) => resolveLocalPath(u))).then(() => {}))
   }
   _preWarmPromise = chain
     .then(() => { _preWarmPromise = null })
     .catch(() => { _preWarmPromise = null })
 }
 
+/** Clamp a grayscale rect cleanly within [0, maxWidth] x [0, maxHeight] */
+export function clampGrayRect(
+  rect: { gx: number; gy: number; gw: number; gh: number },
+  maxWidth: number,
+  maxHeight: number,
+): { x0: number; y0: number; x1: number; y1: number } {
+  const x0 = Math.max(0, Math.min(maxWidth, Math.floor(rect.gx)))
+  const y0 = Math.max(0, Math.min(maxHeight, Math.floor(rect.gy)))
+  const x1 = Math.max(x0, Math.min(maxWidth, Math.ceil(rect.gx + rect.gw)))
+  const y1 = Math.max(y0, Math.min(maxHeight, Math.ceil(rect.gy + rect.gh)))
+  return { x0, y0, x1, y1 }
+}
+
+function getCellPhotoSrc(cell: CellLike | undefined): string {
+  return cell?.localPath || cell?.imagePath || ''
+}
+
+function getCellIllustSrc(cell: CellLike | undefined): string {
+  return cell?.illustrationUrl || cell?.illustrationPath || ''
+}
+
 // ── main export ──
 
 export function useCanvasExport(
   gridSize: Ref<number>,
-  cells: Ref<BingoCell[]>,
+  cells: Ref<CellLike[]>,
   theme: Ref<ThemeValue>,
   boardTitle: Ref<string>,
   getCardStyle: () => CardStyleDefinition,
   getBoardSequenceNumber: () => Promise<number | null>,
   isIllustMode: Ref<boolean>,
+  showBrandBadge?: Ref<boolean>,
 ) {
   const previewImagePath = ref('')
 
-  async function buildCardImage() {
+  async function buildCardImage(): Promise<string> {
     const canvasSize = EXPORT_CANVAS_SIZE
     const size = gridSize.value
     const padding = 40
@@ -125,33 +204,36 @@ export function useCanvasExport(
     const boardSize = canvasSize - padding * 2
     const cellSize = (boardSize - gap * (size - 1)) / size
     const rpxScale = canvasSize / 750
-    const radius = (parseInt(theme.value.cellBorderRadius) || 32) * rpxScale
-    const canvasBorderWidth = parseInt(theme.value.cellBorderWidth) || 4
+    const radius = (parseInt(theme.value.cellBorderRadius, 10) || 32) * rpxScale
+    const canvasBorderWidth = parseInt(theme.value.cellBorderWidth, 10) || 4
 
     const { canvas, ctx } = await getCanvas2D('bingoCanvas', canvasSize)
 
     // Parallel preload: resolve remote URLs to local cache paths, then load into canvas
-    // Wait for pre-warm if it's still in progress
     if (_preWarmPromise) {
       await _preWarmPromise
     }
-    const imageMap = new Map<string, any>()
+    const imageMap = new Map<string, CanvasImageLike | null>()
     const uniqueSrcs: string[] = []
     for (const cell of cells.value) {
-      const src = cell?.imagePath || (isIllustMode.value ? cell?.illustrationPath : '')
+      const photoSrc = getCellPhotoSrc(cell)
+      const illustSrc = isIllustMode.value ? getCellIllustSrc(cell) : ''
+      const src = photoSrc || illustSrc
       if (src && !imageMap.has(src)) {
         imageMap.set(src, null) // placeholder to dedupe
         uniqueSrcs.push(src)
       }
     }
     // Step 1: resolve all remote URLs to local temp paths in parallel
-    const localPaths = await Promise.all(uniqueSrcs.map(s => resolveLocalPath(s)))
+    const localPaths = await Promise.all(uniqueSrcs.map((s) => resolveLocalPath(s)))
     // Step 2: load local images into canvas in parallel
-    await Promise.all(uniqueSrcs.map((src, i) =>
-      loadCanvasImage(canvas, localPaths[i])
-        .then(img => { imageMap.set(src, img) })
-        .catch(() => { /* ignore */ })
-    ))
+    await Promise.all(
+      uniqueSrcs.map((src, i) =>
+        loadCanvasImage(canvas, localPaths[i])
+          .then((img) => { imageMap.set(src, img) })
+          .catch(() => { /* ignore */ }),
+      ),
+    )
 
     // board background (matches card bg so gaps between cells are visible)
     ctx.fillStyle = theme.value.canvasBg
@@ -166,11 +248,16 @@ export function useCanvasExport(
         const cell = cells.value[idx]
         const x = padding + col * (cellSize + gap)
         const y = padding + row * (cellSize + gap)
+        const photoSrc = getCellPhotoSrc(cell)
+        const illustSrc = isIllustMode.value ? getCellIllustSrc(cell) : ''
+        const hasPhoto = Boolean(photoSrc)
+        const hasIllust = Boolean(illustSrc)
 
         // cell background — use completed bg for completed cells (but not for illustration cells)
         roundRect(ctx, x, y, cellSize, cellSize, radius)
-        const hasPhoto = !!cell?.imagePath
-        ctx.fillStyle = (cell?.completed && hasPhoto) ? theme.value.completedCellBg : theme.value.canvasCellBg
+        ctx.fillStyle = (cell?.completed && hasPhoto)
+          ? theme.value.completedCellBg
+          : theme.value.canvasCellBg
         ctx.fill()
         ctx.strokeStyle = theme.value.borderColor
         ctx.lineWidth = canvasBorderWidth
@@ -196,15 +283,17 @@ export function useCanvasExport(
         }
 
         // cell image (photo) — aspectFill
-        if (cell?.imagePath) {
-          const img = imageMap.get(cell.imagePath)
+        if (hasPhoto) {
+          const img = imageMap.get(photoSrc)
           if (img) {
             ctx.save()
             roundRect(ctx, x, y, cellSize, cellSize, radius)
             ctx.clip()
-            // aspectFill: cover the cell, crop overflow
             const imgAspect = img.width / img.height
-            let sx = 0, sy = 0, sw = img.width, sh = img.height
+            let sx = 0
+            let sy = 0
+            let sw = img.width
+            let sh = img.height
             if (imgAspect > 1) {
               sw = img.height
               sx = (img.width - sw) / 2
@@ -215,17 +304,17 @@ export function useCanvasExport(
             ctx.drawImage(img, sx, sy, sw, sh, x, y, cellSize, cellSize)
             ctx.restore()
           }
-        } else if (isIllustMode.value && cell?.illustrationPath) {
-          const img = imageMap.get(cell.illustrationPath)
+        } else if (hasIllust) {
+          const img = imageMap.get(illustSrc)
           if (img) {
             ctx.save()
             roundRect(ctx, x, y, cellSize, cellSize, radius)
             ctx.clip()
-            // aspectFit: fit inside with padding
             const pad = cellSize * 0.06
             const area = cellSize - pad * 2 - cellSize * 0.24 // leave room for label
             const imgAspect = img.width / img.height
-            let dw: number, dh: number
+            let dw: number
+            let dh: number
             if (imgAspect > 1) {
               dw = area
               dh = area / imgAspect
@@ -237,18 +326,19 @@ export function useCanvasExport(
             const dy = y + pad + (area - dh) / 2
             ctx.drawImage(img, 0, 0, img.width, img.height, dx, dy, dw, dh)
             ctx.restore()
-            // Track region for batched grayscale (instead of per-cell getImageData)
-            if (!cell.completed) {
+            if (!cell?.completed) {
               grayRegions.push({
-                gx: Math.floor(dx), gy: Math.floor(dy),
-                gw: Math.ceil(dw), gh: Math.ceil(dh),
+                gx: Math.floor(dx),
+                gy: Math.floor(dy),
+                gw: Math.ceil(dw),
+                gh: Math.ceil(dh),
               })
             }
           }
         }
 
         // ✓ checkmark: green circle with white border + white checkmark
-        if (cell?.completed && !cell?.imagePath) {
+        if (cell?.completed && !hasPhoto) {
           ctx.save()
           const badgeR = Math.max(12, Math.round(cellSize * 0.09))
           const badgePad = cellSize * 0.08
@@ -259,11 +349,9 @@ export function useCanvasExport(
           ctx.beginPath()
           ctx.arc(cx, cy, badgeR, 0, Math.PI * 2)
           ctx.fill()
-          // white border
           ctx.strokeStyle = '#ffffff'
           ctx.lineWidth = 2
           ctx.stroke()
-          // white checkmark
           ctx.globalAlpha = 1
           ctx.fillStyle = '#ffffff'
           ctx.font = `bold ${Math.round(badgeR * 1.3)}px sans-serif`
@@ -273,11 +361,9 @@ export function useCanvasExport(
           ctx.restore()
         }
 
-        // label at bottom (drawn AFTER circles so it appears on top, matching CSS z-index)
+        // label at bottom
         const title = cell?.title ?? ''
-        const hasImage = !!cell?.imagePath
-        const hasIllust_ = isIllustMode.value && !!cell?.illustrationPath
-        if ((hasImage || hasIllust_) && title) {
+        if ((hasPhoto || hasIllust) && title) {
           const labelFontSize = Math.max(28, Math.round(cellSize * 0.11))
           ctx.font = `bold ${labelFontSize}px sans-serif`
           const labelPad = cellSize * 0.06
@@ -289,8 +375,8 @@ export function useCanvasExport(
           const ly = y + cellSize - labelHeight
           const r = radius
           ctx.save()
-          ctx.globalAlpha = hasIllust_ && !hasImage ? 0.65 : 0.85
-          ctx.fillStyle = hasIllust_ && !hasImage ? '#fff' : '#34c759'
+          ctx.globalAlpha = hasIllust && !hasPhoto ? 0.65 : 0.85
+          ctx.fillStyle = hasIllust && !hasPhoto ? '#fff' : '#34c759'
           ctx.beginPath()
           ctx.moveTo(x, ly)
           ctx.lineTo(x + cellSize, ly)
@@ -302,17 +388,17 @@ export function useCanvasExport(
           ctx.closePath()
           ctx.fill()
           ctx.globalAlpha = 1.0
-          ctx.fillStyle = hasIllust_ && !hasImage ? theme.value.canvasTextColor : '#fff'
+          ctx.fillStyle = hasIllust && !hasPhoto ? theme.value.canvasTextColor : '#fff'
           ctx.textAlign = 'center'
           ctx.textBaseline = 'middle'
           const labelStartY = ly + (labelHeight - labelInnerH) / 2 + labelLineH / 2
           for (let li = 0; li < labelLines.length; li++) {
             const lineY = labelStartY + li * labelLineH
             ctx.fillText(labelLines[li], x + cellSize / 2, lineY)
-            if (hasIllust_ && !hasImage && !cell?.completed) {
+            if (hasIllust && !hasPhoto && !cell?.completed) {
               const textW = ctx.measureText(labelLines[li]).width
               const lineW = Math.max(textW + cellSize * 0.1, cellSize * 0.3)
-              ctx.strokeStyle = hasIllust_ && !hasImage ? theme.value.canvasTextColor : '#fff'
+              ctx.strokeStyle = theme.value.canvasTextColor
               ctx.globalAlpha = 0.35
               ctx.lineWidth = Math.max(3, cellSize * 0.015)
               ctx.beginPath()
@@ -323,8 +409,7 @@ export function useCanvasExport(
             }
           }
           ctx.restore()
-        } else if (!hasImage && !hasIllust_) {
-          // Text-only cell: wrap text, with strikethrough for uncompleted
+        } else if (!hasPhoto && !hasIllust) {
           ctx.save()
           ctx.fillStyle = theme.value.canvasTextColor
           const fontSize = Math.max(32, Math.round(cellSize * 0.14))
@@ -363,11 +448,13 @@ export function useCanvasExport(
     if (grayRegions.length > 0) {
       const fullData = ctx.getImageData(0, 0, canvasSize, canvasSize)
       const buf = new Uint32Array(fullData.data.buffer)
-      const stride = canvasSize // pixels per row
-      for (const { gx, gy, gw, gh } of grayRegions) {
-        for (let row = gy; row < gy + gh; row++) {
-          const rowStart = row * stride + gx
-          for (let i = rowStart; i < rowStart + gw; i++) {
+      const stride = canvasSize
+      for (const rect of grayRegions) {
+        const { x0, y0, x1, y1 } = clampGrayRect(rect, canvasSize, canvasSize)
+        for (let row = y0; row < y1; row++) {
+          const rowStart = row * stride
+          for (let col = x0; col < x1; col++) {
+            const i = rowStart + col
             const pixel = buf[i]
             const r = pixel & 0xFF
             const g = (pixel >> 8) & 0xFF
@@ -381,16 +468,7 @@ export function useCanvasExport(
       ctx.putImageData(fullData, 0, 0)
     }
 
-    const result = await new Promise<string>((resolve, reject) => {
-      ;(uni.canvasToTempFilePath as any)({
-        canvas,
-        destWidth: canvasSize,
-        destHeight: canvasSize,
-        success: (res: any) => resolve(res.tempFilePath),
-        fail: reject,
-      })
-    })
-    return result
+    return exportCanvasToTempFile(canvas, canvasSize, canvasSize)
   }
 
   /**
@@ -398,7 +476,6 @@ export function useCanvasExport(
    * Delegates rendering to the card style's render() function.
    */
   async function buildStyledCard(): Promise<string> {
-    // Run board rendering and boardSeq fetch in parallel
     const [boardPath, boardSeq] = await Promise.all([
       buildCardImage(),
       getBoardSequenceNumber(),
@@ -411,11 +488,18 @@ export function useCanvasExport(
     const { canvas, ctx } = await getCanvas2D('polaroidCanvas', cardW, cardH)
     ctx.clearRect(0, 0, cardW, cardH)
 
-    const opts: CardRenderOptions = {
+    const storedBadgePref = safeGet<boolean>(STORAGE_KEYS.POLAROID_SHOW_BADGE)
+    const shouldShowBadge = showBrandBadge !== undefined
+      ? showBrandBadge.value
+      : storedBadgePref !== false
+
+    const opts: CardRenderData = {
       boardImagePath: boardPath,
       title: boardTitle.value || 'Binwak',
       watermark: `@${safeGet<string>(STORAGE_KEYS.NICKNAME) || 'binwak'}`,
       boardId: boardSeq ?? undefined,
+      showBrandBadge: shouldShowBadge,
+      cells: cells.value,
       colors: {
         bg: theme.value.canvasBg,
         cellBg: theme.value.canvasCellBg,
@@ -427,19 +511,10 @@ export function useCanvasExport(
 
     await style.render({ canvas, ctx, width: cardW, height: cardH }, opts)
 
-    const result = await new Promise<string>((resolve, reject) => {
-      ;(uni.canvasToTempFilePath as any)({
-        canvas,
-        destWidth: cardW,
-        destHeight: cardH,
-        success: (res: any) => resolve(res.tempFilePath),
-        fail: reject,
-      })
-    })
-    return result
+    return exportCanvasToTempFile(canvas, cardW, cardH)
   }
 
-  async function previewCard() {
+  async function previewCard(): Promise<void> {
     await nextTick()
     try {
       uni.showLoading({ title: '生成卡片...' })
@@ -453,31 +528,25 @@ export function useCanvasExport(
     }
   }
 
-  function closePreview() {
+  function closePreview(): void {
     previewImagePath.value = ''
   }
 
-  async function previewToSave() {
+  async function previewToSave(): Promise<void> {
     if (!previewImagePath.value) return
-    try {
-      await saveImageToAlbum(previewImagePath.value)
+    const result = await saveImageToAlbum(previewImagePath.value)
+    if (result.ok) {
       uni.showToast({ title: '已保存到相册', icon: 'success' })
-    } catch (e) {
-      console.error('[bingo] save error', e)
-      uni.showToast({ title: '保存失败', icon: 'none' })
+      return
     }
-  }
-
-  async function downloadCard() {
-    await nextTick()
-    try {
-      const filePath = await buildStyledCard()
-      await saveImageToAlbum(filePath)
-      uni.showToast({ title: '已保存到相册', icon: 'success' })
-    } catch (e) {
-      console.error('[bingo] downloadCard error', e)
-      uni.showToast({ title: '保存失败', icon: 'none' })
+    if (result.reason === 'cancelled') {
+      return
     }
+    if (result.reason === 'denied') {
+      uni.showToast({ title: '请在设置中开启相册权限', icon: 'none' })
+      return
+    }
+    uni.showToast({ title: '保存失败', icon: 'none' })
   }
 
   return {
@@ -485,32 +554,11 @@ export function useCanvasExport(
     previewCard,
     closePreview,
     previewToSave,
-    downloadCard,
   }
 }
 
 // ── album helper ──
 
-async function saveImageToAlbum(filePath: string) {
-  const setting = await new Promise<UniNamespace.GetSettingSuccessResult>((resolve) => {
-    uni.getSetting({ success: resolve })
-  })
-
-  if (!setting.authSetting['scope.writePhotosAlbum']) {
-    await new Promise<void>((resolve, reject) => {
-      uni.authorize({
-        scope: 'scope.writePhotosAlbum',
-        success: () => resolve(),
-        fail: () => reject(),
-      })
-    })
-  }
-
-  await new Promise<void>((resolve, reject) => {
-    uni.saveImageToPhotosAlbum({
-      filePath,
-      success: () => resolve(),
-      fail: () => reject(),
-    })
-  })
+function saveImageToAlbum(filePath: string): Promise<SaveToAlbumResult> {
+  return getPlatform().media.saveImageToAlbum(filePath)
 }

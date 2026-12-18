@@ -40,7 +40,7 @@
             :key="cat.id"
             class="category-option"
             :class="{ 'category-selected': publishCategory === cat.id }"
-            @tap="publishCategory = cat.id as TemplateCategory | ''"
+            @tap="publishCategory = cat.id"
           >
             <text>{{ cat.name }}</text>
           </view>
@@ -77,30 +77,46 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import { useTheme } from '../index/useTheme'
-import { useBingoBoard } from '../index/useBingoBoard'
-import { useAuth } from '../index/useAuth'
-import { useSync } from '../index/useSync'
-import { createTemplate, updateBoardPublish, getPublishQuota } from '../index/api'
-import type { PublishQuota } from '../index/api'
-import type { TemplateCategory } from '../../../../shared/types'
+import { useAppStore } from '@/stores'
+import {
+  createTemplateSnapshot,
+  ensureLoggedIn,
+  getPublishQuota,
+} from '@/services/api'
+import { DEFAULT_GRID_SIZE } from '../../../../shared/constants'
+import type { PublishQuotaResponse, TemplateCategory } from '../../../../shared/types'
 
 const { getThemeStyle } = useTheme()
-const { gridSize, cells, boardTitle } = useBingoBoard()
-const { ensureLoggedIn } = useAuth()
-const { remoteBoardId } = useSync()
+const appStore = useAppStore()
+const gridSize = computed(() => appStore.activeBoard.value?.gridSize ?? DEFAULT_GRID_SIZE)
+const boardTitle = computed(() => appStore.activeBoard.value?.title ?? '')
+const cells = computed(() => {
+  const board = appStore.activeBoard.value
+  const total = gridSize.value * gridSize.value
+  const byPosition = new Map((board?.cells ?? []).map((cell) => [cell.position, cell]))
+  return Array.from({ length: total }, (_, position) => {
+    const cell = byPosition.get(position)
+    return {
+      position,
+      title: cell?.title ?? '',
+      illustrationPath: cell?.illustrationPath ?? '',
+    }
+  })
+})
 
 const publishTitle = ref('')
 const publishDesc = ref('')
 const publishCategory = ref<TemplateCategory | ''>('')
 const isPublishing = ref(false)
-const quota = ref<PublishQuota | null>(null)
+const quota = ref<PublishQuotaResponse | null>(null)
 
-const templateCategories = [
+const templateCategories: Array<{ id: TemplateCategory | ''; name: string }> = [
   { id: '', name: '不选择' },
   { id: 'creative', name: '🧠 脑洞大开' },
   { id: 'nicetry', name: '🎙️ Nice Try' },
+  { id: 'other', name: '✨ 其他' },
 ]
 
 function onCancel() {
@@ -122,45 +138,28 @@ async function onPublish() {
 
   isPublishing.value = true
   try {
-    const templateCells = cells.value.map((c, idx) => ({
-      position: idx,
-      title: c.title || '',
+    const templateCells = cells.value.map((c) => ({
+      position: c.position,
+      title: c.title,
+      illustrationPath: c.illustrationPath || undefined,
     }))
 
-    const created = await createTemplate({
+    const created = await createTemplateSnapshot({
       title,
       description: publishDesc.value.trim() || undefined,
       gridSize: gridSize.value,
       cells: templateCells,
       category: publishCategory.value || undefined,
+      visibility: 'public',
     })
 
-    // Associate template with board
-    if (remoteBoardId.value) {
-      try {
-        await updateBoardPublish(remoteBoardId.value, created.id)
-      } catch (e) {
-        console.warn('关联模板ID失败:', e)
-      }
-    }
-
-    // Notify the previous page via event channel
-    const pages = getCurrentPages()
-    if (pages.length >= 2) {
-      const prevPage = pages[pages.length - 2] as any
-      if (prevPage?.$vm?.onPublishSuccess) {
-        prevPage.$vm.onPublishSuccess(created.id)
-      }
-    }
-
-    // Use eventChannel if available
     uni.$emit('templatePublished', created.id)
 
     uni.showToast({ title: '🎉 发布成功', icon: 'none' })
     setTimeout(() => uni.navigateBack(), 800)
-  } catch (err: any) {
+  } catch (err) {
     console.error('发布模板失败:', err)
-    const msg = err?.message || ''
+    const msg = err instanceof Error ? err.message : ''
     if (msg.includes('用户不存在') || msg.includes('401') || msg.includes('FOREIGN KEY')) {
       uni.showToast({ title: '登录已过期，请重新登录', icon: 'none' })
     } else {
@@ -172,6 +171,9 @@ async function onPublish() {
 }
 
 onMounted(async () => {
+  if (!appStore.activeBoard.value) {
+    appStore.boardStore.hydrateFromCache()
+  }
   // Pre-fill title from board title
   if (boardTitle.value && boardTitle.value !== '我的Bingo卡') {
     publishTitle.value = boardTitle.value
@@ -185,7 +187,7 @@ onMounted(async () => {
 })
 </script>
 
-<style>
+<style scoped>
 .page {
   min-height: 100vh;
   padding: 32rpx;

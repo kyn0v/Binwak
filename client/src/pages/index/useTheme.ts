@@ -1,4 +1,5 @@
-import { ref, computed } from 'vue'
+import { computed } from 'vue'
+import { useAppStore } from '@/stores'
 
 export interface Theme {
   id: string
@@ -82,16 +83,14 @@ export const THEMES: Theme[] = [
   },
 ]
 
-import { editBoard } from './useBingoBoard'
-
-const currentThemeId = ref('mono')
-
 export function useTheme() {
+  const appStore = useAppStore()
+  const currentThemeId = appStore.theme
   const theme = computed(() => THEMES.find(t => t.id === currentThemeId.value) || THEMES[0])
 
   function setTheme(id: string) {
     if (!THEMES.some(t => t.id === id)) return
-    return editBoard(() => { currentThemeId.value = id })
+    appStore.setTheme(id)
   }
 
   function getThemeStyle() {

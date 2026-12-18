@@ -44,7 +44,7 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import { useTheme } from '../index/useTheme'
-import { getMyTemplates, deleteTemplate } from '../index/api'
+import { deleteTemplate, listMyTemplates } from '@/services/api'
 import type { TemplateListItem } from '../../../../shared/types'
 
 const { getThemeStyle } = useTheme()
@@ -55,8 +55,8 @@ const showBackToTop = ref(false)
 const scrollTopVal = ref(0)
 let lastScrollTop = 0
 
-function onScroll(e: any) {
-  const top = e.detail.scrollTop || 0
+function onScroll(e: { detail?: { scrollTop?: number } }) {
+  const top = e.detail?.scrollTop || 0
   showBackToTop.value = top > 600
   lastScrollTop = top
 }
@@ -69,7 +69,7 @@ function scrollToTop() {
 async function fetchMyTemplates() {
   loading.value = true
   try {
-    const res = await getMyTemplates()
+    const res = await listMyTemplates()
     myTemplates.value = res.templates
   } catch (err) {
     console.error('获取模板失败:', err)
@@ -99,11 +99,11 @@ async function onDeleteTemplate(id: number) {
 }
 
 onMounted(() => {
-  fetchMyTemplates()
+  void fetchMyTemplates()
 })
 </script>
 
-<style>
+<style scoped>
 .page {
   min-height: 100vh;
   padding: 32rpx;

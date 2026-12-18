@@ -28,17 +28,41 @@ export function useMilestoneToast() {
   const milestoneToast = ref<MilestonePayload | null>(null)
   const milestoneExiting = ref(false)
   let timer: ReturnType<typeof setTimeout> | null = null
+  let exitTimer: ReturnType<typeof setTimeout> | null = null
   // Highest progress milestone already shown, to avoid re-showing it.
   let lastMilestoneShown = 0
 
+  function clearTimers() {
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
+    if (exitTimer !== null) {
+      clearTimeout(exitTimer)
+      exitTimer = null
+    }
+  }
+
+  /** Immediately hide any active toast and cancel pending show/exit timers. */
+  function dismissMilestone() {
+    clearTimers()
+    milestoneExiting.value = false
+    milestoneToast.value = null
+  }
+
   /** Show a one-off milestone banner; auto-dismisses after a short delay. */
   function showMilestone(emoji: string, msg: string) {
-    if (timer) clearTimeout(timer)
+    clearTimers()
     milestoneExiting.value = false
     milestoneToast.value = { emoji, msg }
     timer = setTimeout(() => {
+      timer = null
       milestoneExiting.value = true
-      setTimeout(() => { milestoneToast.value = null }, EXIT_MS)
+      exitTimer = setTimeout(() => {
+        exitTimer = null
+        milestoneToast.value = null
+        milestoneExiting.value = false
+      }, EXIT_MS)
     }, VISIBLE_MS)
   }
 
@@ -72,6 +96,7 @@ export function useMilestoneToast() {
     milestoneToast,
     milestoneExiting,
     showMilestone,
+    dismissMilestone,
     showProgressToast,
     resetProgressMilestones,
   }

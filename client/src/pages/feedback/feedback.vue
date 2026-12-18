@@ -34,9 +34,12 @@
 
         <!-- Image upload -->
         <view class="image-row">
-          <view v-for="(img, idx) in form.images" :key="idx" class="image-thumb">
-            <image :src="img" mode="aspectFill" class="thumb-img" @tap="previewImage(idx)" />
-            <view class="thumb-remove" @tap="removeImage(idx)">✕</view>
+          <view v-for="(img, idx) in form.images" :key="img.id" class="image-thumb">
+            <image :src="img.localPath" mode="aspectFill" class="thumb-img" @tap="previewImage(idx)" />
+            <view v-if="img.uploading" class="thumb-uploading">
+              <text class="thumb-uploading-text">上传中</text>
+            </view>
+            <view class="thumb-remove" @tap="removeImage(img.id)">✕</view>
           </view>
           <view v-if="form.images.length < maxImages" class="image-add" @tap="chooseImage">
             <text class="image-add-icon">+</text>
@@ -44,8 +47,8 @@
           </view>
         </view>
 
-        <button class="submit-btn" :disabled="submitting || !canSubmit" @tap="onSubmit">
-          {{ submitting ? '提交中...' : '提交' }}
+        <button class="submit-btn" :disabled="submitting || hasUploadingImages || !canSubmit" @tap="onSubmit">
+          {{ hasUploadingImages ? '图片上传中...' : (submitting ? '提交中...' : '提交') }}
         </button>
       </view>
     </view>
@@ -101,10 +104,25 @@
 
 <script setup lang="ts">
 import { ref, computed } from 'vue'
-import { createFeedback, getMyFeedbacks, uploadImage, isLoggedIn, login } from '../index/api'
-import type { FeedbackType, FeedbackIssueItem } from '../../../../shared/types'
+import {
+  createFeedback,
+  ensureLoggedIn,
+  getAccessToken,
+  getPrincipal,
+  listMyFeedback,
+  uploadMedia,
+} from '@/services/api'
+import { getPlatform } from '@/platform'
+import type { FeedbackType, FeedbackIssueItem, UploadResponse } from '../../../../shared/types'
+import { MAX_FEEDBACK_IMAGES } from '../../../../shared/constants'
 import { IMAGE_SIZE_TYPE } from '@/config/image'
-import { MAX_FEEDBACK_IMAGES } from '@/config/limits'
+
+interface AttachedImage {
+  id: string
+  localPath: string
+  remoteName?: string
+  uploading: boolean
+}
 
 const maxImages = MAX_FEEDBACK_IMAGES
 
@@ -115,37 +133,86 @@ const typeOptions = [
 
 const activeTab = ref<FeedbackType>('feature')
 
-const form = ref({
+const form = ref<{
+  title: string
+  content: string
+  images: AttachedImage[]
+}>({
   title: '',
   content: '',
-  images: [] as string[],
-  imagePaths: [] as string[],
+  images: [],
 })
+
+let imageSeq = 0
 
 const submitting = ref(false)
 const showPrivacyModal = ref(false)
 const resultUrl = ref('')
 
-const canSubmit = computed(() =>
-  form.value.title.trim().length > 0 && form.value.content.trim().length > 0
+const hasUploadingImages = computed(() => form.value.images.some((img) => img.uploading))
+
+const canSubmit = computed(
+  () =>
+    form.value.title.trim().length > 0 &&
+    form.value.content.trim().length > 0 &&
+    !hasUploadingImages.value,
 )
 
+function getIssuesCacheKey(): string {
+  const principal = getPrincipal()
+  const key = principal ? `${principal.serviceId}/u${principal.userId}` : 'guest'
+  return `binwak-my-issues/${key}`
+}
+
+function readIssuesCache(): FeedbackIssueItem[] {
+  try {
+    const cached = getPlatform().storage.get<unknown>(getIssuesCacheKey())
+    return Array.isArray(cached) ? (cached as FeedbackIssueItem[]) : []
+  } catch {
+    return []
+  }
+}
+
+function writeIssuesCache(issues: FeedbackIssueItem[]): void {
+  try {
+    getPlatform().storage.set(getIssuesCacheKey(), issues)
+  } catch {
+    // Non-fatal: never fail or throw after submit on storage quota errors
+  }
+}
+
 function chooseImage() {
+  const remaining = maxImages - form.value.images.length
+  if (remaining <= 0) return
+
   uni.chooseImage({
-    count: maxImages - form.value.images.length,
+    count: remaining,
     sizeType: [...IMAGE_SIZE_TYPE],
     sourceType: ['album', 'camera'],
     success: async (res) => {
-      for (const path of res.tempFilePaths) {
-        if (form.value.images.length >= maxImages) break
-        form.value.images.push(path)
+      const paths = Array.isArray(res.tempFilePaths) ? res.tempFilePaths : [res.tempFilePaths]
+      if (!getAccessToken()) {
         try {
-          const uploaded = await uploadImage(path)
-          form.value.imagePaths.push(uploaded.fileName)
+          await ensureLoggedIn()
+        } catch {
+          // Upload call below will surface auth/network error if login failed
+        }
+      }
+
+      for (const path of paths) {
+        if (form.value.images.length >= maxImages) break
+        const id = `${Date.now()}-${++imageSeq}`
+        form.value.images.push({ id, localPath: path, uploading: true })
+        try {
+          const uploaded = await uploadMedia<UploadResponse>('/api/upload', path, 'image')
+          const target = form.value.images.find((img) => img.id === id)
+          if (target) {
+            target.remoteName = uploaded.fileName
+            target.uploading = false
+          }
         } catch (err) {
           console.error('图片上传失败:', err)
-          const idx = form.value.images.indexOf(path)
-          if (idx >= 0) form.value.images.splice(idx, 1)
+          form.value.images = form.value.images.filter((img) => img.id !== id)
           uni.showToast({ title: '图片上传失败', icon: 'none' })
         }
       }
@@ -153,54 +220,64 @@ function chooseImage() {
   })
 }
 
-function removeImage(idx: number) {
-  form.value.images.splice(idx, 1)
-  form.value.imagePaths.splice(idx, 1)
+function removeImage(id: string) {
+  form.value.images = form.value.images.filter((img) => img.id !== id)
 }
 
 function previewImage(idx: number) {
+  const urls = form.value.images.map((img) => img.localPath)
+  if (!urls[idx]) return
   uni.previewImage({
-    urls: form.value.images,
-    current: form.value.images[idx],
+    urls,
+    current: urls[idx],
   })
 }
 
 async function onSubmit() {
-  if (submitting.value || !canSubmit.value) return
+  if (submitting.value || hasUploadingImages.value || !canSubmit.value) return
   showPrivacyModal.value = true
 }
 
 async function confirmSubmit() {
+  if (submitting.value || hasUploadingImages.value) return
   showPrivacyModal.value = false
   submitting.value = true
 
-  if (!isLoggedIn()) {
-    try { await login() } catch { /* ignore */ }
+  if (!getAccessToken()) {
+    try {
+      await ensureLoggedIn()
+    } catch {
+      /* ignore */
+    }
   }
 
   try {
+    const remoteNames = form.value.images
+      .map((img) => img.remoteName)
+      .filter((name): name is string => typeof name === 'string' && name.length > 0)
+
+    const trimmedTitle = form.value.title.trim()
     const result = await createFeedback({
       type: activeTab.value,
-      title: form.value.title.trim(),
+      title: trimmedTitle,
       content: form.value.content.trim(),
-      images: form.value.imagePaths.length > 0 ? form.value.imagePaths : undefined,
+      images: remoteNames.length > 0 ? remoteNames : undefined,
     })
 
     resultUrl.value = result.issueUrl
     myIssues.value.unshift({
       number: result.issueNumber,
-      title: `${activeTab.value === 'bug' ? '[Bug]' : '[Feature]'} ${form.value.title.trim()}`,
+      title: `${activeTab.value === 'bug' ? '[Bug]' : '[Feature]'} ${trimmedTitle}`,
       url: result.issueUrl,
       state: 'open',
       createdAt: new Date().toISOString(),
     })
-    uni.setStorageSync(CACHE_KEY, myIssues.value)
+    writeIssuesCache(myIssues.value)
     showMyIssues.value = true
 
     form.value.title = ''
     form.value.content = ''
     form.value.images = []
-    form.value.imagePaths = []
 
     uni.showToast({ title: '工单已创建', icon: 'none' })
   } catch (err) {
@@ -221,19 +298,20 @@ function closeResultModal() {
 const showMyIssues = ref(false)
 const myIssues = ref<FeedbackIssueItem[]>([])
 const myIssuesLoading = ref(false)
-const CACHE_KEY = 'binwak-my-issues'
 
 async function loadMyIssues() {
-  const cached = uni.getStorageSync(CACHE_KEY)
-  if (cached) myIssues.value = cached
+  const cached = readIssuesCache()
+  if (cached.length > 0) {
+    myIssues.value = cached
+  }
 
-  if (!isLoggedIn()) return
+  if (!getAccessToken()) return
 
   myIssuesLoading.value = myIssues.value.length === 0
   try {
-    const res = await getMyFeedbacks()
-    myIssues.value = res.issues
-    uni.setStorageSync(CACHE_KEY, res.issues)
+    const issues = await listMyFeedback()
+    myIssues.value = issues
+    writeIssuesCache(issues)
   } catch {
     // fallback to cache silently
   } finally {
@@ -255,7 +333,7 @@ function toggleMyIssues() {
   showMyIssues.value = !showMyIssues.value
   if (showMyIssues.value && !myIssuesLoaded.value) {
     myIssuesLoaded.value = true
-    loadMyIssues()
+    void loadMyIssues()
   }
 }
 </script>
@@ -351,6 +429,21 @@ function toggleMyIssues() {
   width: 100%;
   height: 100%;
   border-radius: 12rpx;
+}
+
+.thumb-uploading {
+  position: absolute;
+  inset: 0;
+  border-radius: 12rpx;
+  background: rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.thumb-uploading-text {
+  font-size: 20rpx;
+  color: #fff;
 }
 
 .thumb-remove {

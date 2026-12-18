@@ -17,12 +17,6 @@
 			}
 		},
 		{
-			"path": "pages/wordbank/wordbank",
-			"style": {
-				"navigationBarTitleText": "词库管理"
-			}
-		},
-		{
 			"path": "pages/publish/publish",
 			"style": {
 				"navigationBarTitleText": "发布模板"
