@@ -57,13 +57,31 @@ export function validateStorageKey(key: string): void {
   }
 }
 
+/**
+ * Assert that resolving `key` under `rootDir` stays strictly inside `rootDir`.
+ * Defense-in-depth alongside `validateStorageKey`.
+ */
+export function assertPathContained(rootDir: string, key: string): string {
+  const root = path.resolve(rootDir)
+  const resolved = path.resolve(root, key)
+  const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep
+  if (!resolved.startsWith(rootPrefix)) {
+    throw new Error('Invalid storage path')
+  }
+  return resolved
+}
+
 // ── Local storage driver ──
-class LocalDriver implements StorageDriver {
+export class LocalDriver implements StorageDriver {
+  private resolveTargetPath(key: string): string {
+    validateStorageKey(key)
+    return assertPathContained(config.storage.localDir, key)
+  }
+
   async save(filePath: string, fileName: string): Promise<StorageResult> {
-    validateStorageKey(fileName)
-    const targetPath = path.join(config.storage.localDir, fileName)
-    if (path.resolve(filePath) !== path.resolve(targetPath)) {
-      await fs.promises.mkdir(config.storage.localDir, { recursive: true })
+    const targetPath = this.resolveTargetPath(fileName)
+    if (path.resolve(filePath) !== targetPath) {
+      await fs.promises.mkdir(path.dirname(targetPath), { recursive: true })
       await fs.promises.rename(filePath, targetPath)
     }
     return {
@@ -72,11 +90,10 @@ class LocalDriver implements StorageDriver {
   }
 
   async saveAs(filePath: string, objectKey: string): Promise<StorageResult> {
-    validateStorageKey(objectKey)
-    const targetPath = path.join(config.storage.localDir, objectKey)
+    const targetPath = this.resolveTargetPath(objectKey)
     const targetDir = path.dirname(targetPath)
     await fs.promises.mkdir(targetDir, { recursive: true })
-    if (path.resolve(filePath) !== path.resolve(targetPath)) {
+    if (path.resolve(filePath) !== targetPath) {
       await fs.promises.rename(filePath, targetPath)
     }
     return {
@@ -85,20 +102,18 @@ class LocalDriver implements StorageDriver {
   }
 
   async delete(key: string): Promise<void> {
+    let filePath: string
     try {
-      validateStorageKey(key)
+      filePath = this.resolveTargetPath(key)
     } catch {
       return // Silently drop malformed keys rather than touch the filesystem
     }
-    const filePath = path.join(config.storage.localDir, key)
     await fs.promises.unlink(filePath).catch(() => {})
   }
 
   async copy(srcKey: string, destKey: string): Promise<void> {
-    validateStorageKey(srcKey)
-    validateStorageKey(destKey)
-    const srcPath = path.join(config.storage.localDir, srcKey)
-    const destPath = path.join(config.storage.localDir, destKey)
+    const srcPath = this.resolveTargetPath(srcKey)
+    const destPath = this.resolveTargetPath(destKey)
     await fs.promises.mkdir(path.dirname(destPath), { recursive: true })
     await fs.promises.copyFile(srcPath, destPath)
   }

@@ -7,6 +7,8 @@ interface Code2SessionResult {
   errmsg?: string
 }
 
+const WECHAT_FETCH_TIMEOUT_MS = 10_000
+
 /**
  * Call WeChat code2Session to exchange code for openid
  */
@@ -19,7 +21,7 @@ export async function code2Session(code: string): Promise<Code2SessionResult> {
   })
   const url = `https://api.weixin.qq.com/sns/jscode2session?${params.toString()}`
 
-  const res = await fetch(url)
+  const res = await fetch(url, { signal: AbortSignal.timeout(WECHAT_FETCH_TIMEOUT_MS) })
   const data = (await res.json()) as Code2SessionResult
 
   if (data.errcode) {

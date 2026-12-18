@@ -27,36 +27,61 @@ export interface ImageCheckResult {
 
 // ── Access Token Cache ──
 
+const WECHAT_FETCH_TIMEOUT_MS = 10_000
+
 let _cachedToken: string | null = null
 let _tokenExpiresAt = 0
+let _inFlightTokenPromise: Promise<string> | null = null
+let _tokenGeneration = 0
 
 export function resetTokenCache() {
   _cachedToken = null
   _tokenExpiresAt = 0
+  _inFlightTokenPromise = null
+  _tokenGeneration++
 }
 
 export async function getAccessToken(): Promise<string> {
   if (_cachedToken && Date.now() < _tokenExpiresAt) {
     return _cachedToken
   }
-
-  const url = `https://api.weixin.qq.com/cgi-bin/token?grant_type=client_credential&appid=${config.wx.appId}&secret=${config.wx.secret}`
-  const res = await fetch(url)
-  const data = (await res.json()) as {
-    access_token?: string
-    expires_in?: number
-    errcode?: number
-    errmsg?: string
+  if (_inFlightTokenPromise) {
+    return _inFlightTokenPromise
   }
 
-  if (!data.access_token) {
-    throw new Error(`获取 access_token 失败: ${data.errcode} ${data.errmsg}`)
-  }
+  const generation = _tokenGeneration
+  const fetchPromise = (async (): Promise<string> => {
+    const url = `https://api.weixin.qq.com/cgi-bin/token?grant_type=client_credential&appid=${config.wx.appId}&secret=${config.wx.secret}`
+    const res = await fetch(url, { signal: AbortSignal.timeout(WECHAT_FETCH_TIMEOUT_MS) })
+    const data = (await res.json()) as {
+      access_token?: string
+      expires_in?: number
+      errcode?: number
+      errmsg?: string
+    }
 
-  _cachedToken = data.access_token
-  // Expire 5 minutes early to avoid edge cases
-  _tokenExpiresAt = Date.now() + (data.expires_in! - 300) * 1000
-  return _cachedToken
+    if (!data.access_token) {
+      throw new Error(`获取 access_token 失败: ${data.errcode} ${data.errmsg}`)
+    }
+
+    const token = data.access_token
+    if (_tokenGeneration === generation) {
+      _cachedToken = token
+      // Expire 5 minutes early to avoid edge cases
+      _tokenExpiresAt = Date.now() + ((data.expires_in ?? 7200) - 300) * 1000
+    }
+    return token
+  })()
+
+  _inFlightTokenPromise = fetchPromise
+
+  try {
+    return await fetchPromise
+  } finally {
+    if (_inFlightTokenPromise === fetchPromise) {
+      _inFlightTokenPromise = null
+    }
+  }
 }
 
 // ── Text Check ──
@@ -95,6 +120,7 @@ async function _doCheckText(
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ openid, scene, version: 2, content }),
+    signal: AbortSignal.timeout(WECHAT_FETCH_TIMEOUT_MS),
   })
 
   const data = (await res.json()) as {
@@ -166,6 +192,7 @@ async function _doCheckImageSync(
     method: 'POST',
     headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}` },
     body,
+    signal: AbortSignal.timeout(WECHAT_FETCH_TIMEOUT_MS),
   })
 
   const data = (await res.json()) as {
@@ -224,6 +251,7 @@ async function _doCheckImage(
       media_url: mediaUrl,
       media_type: 2, // 2 = image
     }),
+    signal: AbortSignal.timeout(WECHAT_FETCH_TIMEOUT_MS),
   })
 
   const data = (await res.json()) as {

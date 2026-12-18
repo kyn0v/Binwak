@@ -8,7 +8,24 @@ import { getStorage, validateStorageKey } from '../services/storage'
 import { checkText } from '../services/moderation'
 import { validateIdParam, isValidTheme } from '../middleware/validate'
 import { isObject, parseCells } from '../utils/writeValidation'
-import { deleteUnreferencedMedia, extractStorageKey } from '../services/mediaReferences'
+import { deleteUnreferencedMedia } from '../services/mediaReferences'
+import {
+  boardRowToBoard,
+  createBoardWithCells,
+  getBoardCells,
+  getBoardDetail,
+  sanitizeIllustrationKey,
+  type BoardRow,
+} from '../services/boardService'
+import {
+  DEFAULT_WORDS,
+  LOCATION_MAX_LEN,
+  MAX_BOARDS_PER_USER,
+  MAX_GRID_SIZE,
+  MIN_GRID_SIZE,
+  NOTE_MAX_LEN,
+  TITLE_MAX_LEN,
+} from '../../../shared/constants'
 import type {
   Board,
   Cell,
@@ -17,7 +34,6 @@ import type {
   UpdateBoardRequest,
   ApiResponse,
 } from '../../../shared/types'
-import { DEFAULT_WORDS } from '../../../shared/types'
 
 const router = Router()
 
@@ -27,28 +43,25 @@ router.use(authMiddleware)
 // :id param validation
 router.param('id', (req, res, next) => validateIdParam(req, res, next))
 
-// ---------- Validation constants ----------
-
-const GRID_SIZE_MIN = 3
-const GRID_SIZE_MAX = 6
-const TITLE_MAX_LEN = 30
-const MAX_BOARDS_PER_USER = 50
+// ---------- Validation helpers ----------
 
 function validateGridSize(gridSize: unknown): string | null {
   if (gridSize === undefined) return null // optional
   if (typeof gridSize !== 'number' || !Number.isInteger(gridSize)) return '格子尺寸必须为整数'
-  if (gridSize < GRID_SIZE_MIN || gridSize > GRID_SIZE_MAX) return `格子尺寸必须在 ${GRID_SIZE_MIN}~${GRID_SIZE_MAX} 之间`
+  if (gridSize < MIN_GRID_SIZE || gridSize > MAX_GRID_SIZE) {
+    return `格子尺寸必须在 ${MIN_GRID_SIZE}~${MAX_GRID_SIZE} 之间`
+  }
   return null
 }
 
 function validateTitle(title: unknown): string | null {
   if (title === undefined) return null // optional
   if (typeof title !== 'string') return '标题必须为字符串'
-  if (title.length === 0 || title.length > TITLE_MAX_LEN) return `标题长度须在 1~${TITLE_MAX_LEN} 字符`
+  if (title.length === 0 || title.length > TITLE_MAX_LEN) {
+    return `标题长度须在 1~${TITLE_MAX_LEN} 字符`
+  }
   return null
 }
-
-// ---------- Helpers ----------
 
 function countCompletedCells(db: ReturnType<typeof getDb>, boardId: number): number {
   const row = db
@@ -57,89 +70,71 @@ function countCompletedCells(db: ReturnType<typeof getDb>, boardId: number): num
   return row.cnt
 }
 
-function countImageCells(db: ReturnType<typeof getDb>, boardId: number): number {
-  const row = db
-    .prepare("SELECT COUNT(*) as cnt FROM cells WHERE board_id = ? AND image_name != ''")
-    .get(boardId) as { cnt: number }
-  return row.cnt
+interface ParsedCellUpdate {
+  position: number
+  title: string
+  illustrationPath?: string
+  completed?: boolean
+  note?: string
+  locationName?: string
+  clearPhoto?: boolean
 }
 
-/**
- * Sanitize a client-supplied illustration storage key before persisting it.
- *
- * A cell illustration legitimately lives in one of two *shareable* namespaces:
- *  - `illustrations/...` (seeded defaults, user uploads, template-derived copies)
- *  - `templates/...`     (public template snapshots used to seed starter boards)
- *
- * The value is client-controlled and is later handed to `storage.getImageUrl()`,
- * which signs arbitrary object keys on the OSS driver. Without this guard a user
- * could store another user's *private* key (e.g. `photos/u{otherId}/...`) and
- * receive a signed URL for an object they don't own. We also reject path
- * traversal / malformed keys so a bad value can't break the owner's own board
- * fetch later.
- *
- * Returns the clean key when allowed, or '' (no illustration) otherwise.
- */
-function sanitizeIllustrationKey(value: string): string {
-  const key = extractStorageKey(value || '')
-  if (!key) return ''
-  try {
-    validateStorageKey(key)
-  } catch {
-    return ''
-  }
-  if (key.startsWith('illustrations/') || key.startsWith('templates/')) {
-    return key
-  }
-  return ''
-}
+function parseCellUpdates(
+  rawCells: unknown,
+  gridSize: number,
+): { ok: true; value: ParsedCellUpdate[] } | { ok: false; error: string } {
+  const base = parseCells(rawCells, { gridSize, complete: false })
+  if (!base.ok) return base
 
-function getBoardCells(db: ReturnType<typeof getDb>, boardId: number): Cell[] {
-  const storage = getStorage()
-  const rows = db
-    .prepare('SELECT position, title, image_name, illustration_path, completed, completed_at FROM cells WHERE board_id = ? ORDER BY position')
-    .all(boardId) as Array<{
-    position: number
-    title: string
-    image_name: string
-    illustration_path: string
-    completed: number
-    completed_at: string | null
-  }>
+  const rawArray = rawCells as Record<string, unknown>[]
+  const updates: ParsedCellUpdate[] = []
 
-  return rows.map((r) => {
-    const illustKey = extractStorageKey(r.illustration_path)
+  for (let i = 0; i < base.value.length; i++) {
+    const cell = base.value[i]
+    const raw = rawArray[i]
 
-    return {
-      position: r.position,
-      title: r.title,
-      imageName: r.image_name,
-      imageUrl: r.image_name
-        ? storage.getImageUrl(r.image_name)
-        : undefined,
-      illustrationPath: illustKey || undefined,
-      illustrationUrl: illustKey
-        ? storage.getImageUrl(illustKey)
-        : undefined,
-      completed: r.completed === 1,
-      completedAt: r.completed_at || undefined,
+    let note: string | undefined
+    if (raw.note !== undefined) {
+      if (typeof raw.note !== 'string') {
+        return { ok: false, error: '笔记必须为字符串' }
+      }
+      const trimmed = raw.note.trim()
+      if (trimmed.length > NOTE_MAX_LEN) {
+        return { ok: false, error: `笔记不能超过 ${NOTE_MAX_LEN} 字符` }
+      }
+      note = trimmed
     }
-  })
-}
 
-function boardRowToBoard(row: any): Board {
-  return {
-    id: row.id,
-    userId: row.user_id,
-    title: row.title,
-    gridSize: row.grid_size,
-    theme: row.theme,
-    isActive: row.is_active === 1,
-    isFavorite: row.is_favorite === 1,
-    publishedTemplateId: row.published_template_id || null,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
+    let locationName: string | undefined
+    if (raw.locationName !== undefined) {
+      if (typeof raw.locationName !== 'string') {
+        return { ok: false, error: '地点名称必须为字符串' }
+      }
+      const trimmed = raw.locationName.trim()
+      if (trimmed.length > LOCATION_MAX_LEN) {
+        return { ok: false, error: `地点名称不能超过 ${LOCATION_MAX_LEN} 字符` }
+      }
+      locationName = trimmed
+    }
+
+    let clearPhoto: boolean | undefined
+    if (raw.clearPhoto !== undefined) {
+      if (typeof raw.clearPhoto !== 'boolean') {
+        return { ok: false, error: 'clearPhoto 必须为布尔值' }
+      }
+      clearPhoto = raw.clearPhoto
+    }
+
+    updates.push({
+      ...cell,
+      note,
+      locationName,
+      clearPhoto,
+    })
   }
+
+  return { ok: true, value: updates }
 }
 
 // ---------- Routes ----------
@@ -160,14 +155,9 @@ router.get('/', (req: Request, res: Response): void => {
       GROUP BY b.id
       ORDER BY b.updated_at DESC
     `)
-    .all(req.user!.userId)
+    .all(req.user!.userId) as BoardRow[]
 
-  const boards: Board[] = (rows as any[]).map((r) => ({
-    ...boardRowToBoard(r),
-    completedCount: r.completed_count,
-    totalCount: r.grid_size * r.grid_size,
-    imageCount: r.image_count,
-  }))
+  const boards: Board[] = rows.map((r) => boardRowToBoard(r))
 
   res.json({ success: true, data: boards } as ApiResponse<Board[]>)
 })
@@ -194,35 +184,26 @@ router.post('/', (req: Request, res: Response): void => {
   if (gsErr) { res.status(400).json({ success: false, error: gsErr } as ApiResponse); return }
   if (!isValidTheme(theme)) { res.status(400).json({ success: false, error: '无效的主题' } as ApiResponse); return }
 
-  // Wrap deactivate + create board + create cells in a single transaction
-  const insertCell = db.prepare(
-    'INSERT INTO cells (board_id, position, title) VALUES (?, ?, ?)'
-  )
   const totalCells = gridSize * gridSize
-
-  const createBoard = db.transaction(() => {
-    // Deactivate other boards
-    db.prepare('UPDATE boards SET is_active = 0 WHERE user_id = ?').run(userId)
-
-    // Create board
-    const result = db
-      .prepare('INSERT INTO boards (user_id, title, grid_size, theme, is_active) VALUES (?, ?, ?, ?, 1)')
-      .run(userId, title, gridSize, theme)
-
-    const boardId = result.lastInsertRowid as number
-
-    // Create cells pre-filled with default words
-    for (let i = 0; i < totalCells; i++) {
-      const cellTitle = DEFAULT_WORDS[i] ?? ''
-      insertCell.run(boardId, i, cellTitle)
-    }
-
-    return boardId
-  })
+  const initialCells = Array.from({ length: totalCells }, (_, i) => ({
+    position: i,
+    title: DEFAULT_WORDS[i] ?? '',
+  }))
 
   let boardId: number
   try {
-    boardId = createBoard()
+    boardId = createBoardWithCells(
+      {
+        userId,
+        title,
+        gridSize,
+        theme,
+        isActive: true,
+        deactivateExisting: true,
+        cells: initialCells,
+      },
+      db,
+    )
   } catch (err: any) {
     if (err?.code === 'SQLITE_CONSTRAINT_FOREIGNKEY') {
       res.status(401).json({ success: false, error: '用户不存在，请重新登录' } as ApiResponse)
@@ -231,11 +212,7 @@ router.post('/', (req: Request, res: Response): void => {
     throw err
   }
 
-  // Return full board
-  const board = db.prepare('SELECT * FROM boards WHERE id = ?').get(boardId)
-  const cells = getBoardCells(db, boardId)
-  const detail: BoardDetail = { ...boardRowToBoard(board), cells }
-
+  const detail = getBoardDetail(boardId, db)!
   res.status(201).json({ success: true, data: detail } as ApiResponse<BoardDetail>)
 })
 
@@ -246,15 +223,17 @@ router.get('/:id', (req: Request, res: Response): void => {
   const db = getDb()
   const board = db
     .prepare('SELECT * FROM boards WHERE id = ? AND user_id = ?')
-    .get(parseInt(req.params.id as string), req.user!.userId) as any
+    .get(parseInt(req.params.id as string), req.user!.userId) as BoardRow | undefined
 
   if (!board) {
     res.status(404).json({ success: false, error: 'Bingo卡不存在' } as ApiResponse)
     return
   }
 
-  const cells = getBoardCells(db, board.id)
-  const detail: BoardDetail = { ...boardRowToBoard(board), cells }
+  const detail: BoardDetail = {
+    ...boardRowToBoard(board),
+    cells: getBoardCells(board.id, db),
+  }
 
   res.json({ success: true, data: detail } as ApiResponse<BoardDetail>)
 })
@@ -282,10 +261,7 @@ router.post('/:id/activate', (req: Request, res: Response): void => {
   })
   switchBoard()
 
-  const cells = getBoardCells(db, boardId)
-  const updated = db.prepare('SELECT * FROM boards WHERE id = ?').get(boardId)
-  const detail: BoardDetail = { ...boardRowToBoard(updated), cells }
-
+  const detail = getBoardDetail(boardId, db)!
   res.json({ success: true, data: detail } as ApiResponse<BoardDetail>)
 })
 
@@ -317,7 +293,7 @@ router.put('/:id', asyncRoute(async (req: Request, res: Response): Promise<void>
 
   // Build update statement dynamically
   const updates: string[] = []
-  const values: any[] = []
+  const values: unknown[] = []
 
   if (title !== undefined) {
     updates.push('title = ?')
@@ -356,7 +332,7 @@ router.put('/:id', asyncRoute(async (req: Request, res: Response): Promise<void>
           }
         } else if (newTotal < oldTotal) {
           const excessCells = db
-            .prepare('SELECT image_name FROM cells WHERE board_id = ? AND position >= ? AND image_name != \'\'')
+            .prepare("SELECT image_name FROM cells WHERE board_id = ? AND position >= ? AND image_name != ''")
             .all(boardId, newTotal) as Array<{ image_name: string }>
           imageNamesToDelete = excessCells.map((cell) => cell.image_name)
           db.prepare('DELETE FROM cells WHERE board_id = ? AND position >= ?').run(boardId, newTotal)
@@ -378,11 +354,7 @@ router.put('/:id', asyncRoute(async (req: Request, res: Response): Promise<void>
     await deleteUnreferencedMedia(db, storage, imageName)
   }
 
-  // Return updated board
-  const board = db.prepare('SELECT * FROM boards WHERE id = ?').get(boardId)
-  const cells = getBoardCells(db, boardId)
-  const detail: BoardDetail = { ...boardRowToBoard(board), cells }
-
+  const detail = getBoardDetail(boardId, db)!
   res.json({ success: true, data: detail } as ApiResponse<BoardDetail>)
 }))
 
@@ -411,7 +383,7 @@ router.post('/:id/reset', asyncRoute(async (req: Request, res: Response): Promis
 
   const reset = db.transaction(() => {
     db.prepare(
-      "UPDATE cells SET completed = 0, image_name = '', completed_at = NULL WHERE board_id = ?"
+      "UPDATE cells SET completed = 0, image_name = '', completed_at = NULL WHERE board_id = ?",
     ).run(boardId)
     db.prepare('UPDATE boards SET updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(boardId)
   })
@@ -482,38 +454,68 @@ router.post('/:id/clone', asyncRoute(async (req: Request, res: Response): Promis
 
   const source = db
     .prepare('SELECT * FROM boards WHERE id = ? AND user_id = ?')
-    .get(boardId, userId) as any
+    .get(boardId, userId) as BoardRow | undefined
 
   if (!source) {
     res.status(404).json({ success: false, error: 'Bingo卡不存在' } as ApiResponse)
     return
   }
 
-  // Clone title validation
-  const titleErr2 = title ? validateTitle(title) : null
-  if (titleErr2) { res.status(400).json({ success: false, error: titleErr2 } as ApiResponse); return }
-  const cloneTitle = title || `${source.title}_1`
+  // Clone title validation & safe truncation for default suffix
+  if (title !== undefined) {
+    const titleErr = validateTitle(title)
+    if (titleErr) {
+      res.status(400).json({ success: false, error: titleErr } as ApiResponse)
+      return
+    }
+  }
+  const suffix = '_1'
+  const defaultCloneTitle = source.title.length + suffix.length <= TITLE_MAX_LEN
+    ? `${source.title}${suffix}`
+    : `${source.title.slice(0, TITLE_MAX_LEN - suffix.length)}${suffix}`
+  const cloneTitle = title ?? defaultCloneTitle
 
   const doClone = db.transaction(() => {
     // Create new board (inactive)
     const result = db
-      .prepare('INSERT INTO boards (user_id, title, grid_size, theme, is_active) VALUES (?, ?, ?, ?, 0)')
-      .run(userId, cloneTitle, source.grid_size, source.theme)
+      .prepare('INSERT INTO boards (user_id, source_template_id, title, grid_size, theme, is_active) VALUES (?, ?, ?, ?, ?, 0)')
+      .run(userId, source.source_template_id ?? null, cloneTitle, source.grid_size, source.theme)
 
-    const newBoardId = result.lastInsertRowid as number
+    const newBoardId = Number(result.lastInsertRowid)
 
     // Read source cells inside transaction for consistent snapshot
     const sourceCells = db
-      .prepare('SELECT position, title, image_name, illustration_path, completed, completed_at FROM cells WHERE board_id = ? ORDER BY position')
-      .all(boardId) as Array<{ position: number; title: string; image_name: string; illustration_path: string; completed: number; completed_at: string | null }>
+      .prepare(
+        'SELECT position, title, image_name, illustration_path, completed, completed_at, note, location_name FROM cells WHERE board_id = ? ORDER BY position',
+      )
+      .all(boardId) as Array<{
+      position: number
+      title: string
+      image_name: string
+      illustration_path: string
+      completed: number
+      completed_at: string | null
+      note: string
+      location_name: string
+    }>
 
     const insertCell = db.prepare(
-      'INSERT INTO cells (board_id, position, title, image_name, illustration_path, completed, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      'INSERT INTO cells (board_id, position, title, image_name, illustration_path, completed, completed_at, note, location_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
     )
     // Pin captured photos and illustrations before any awaited copy. An interrupted
     // clone remains a complete board, with same-owner photo references if needed.
-    const clonedCells = sourceCells.map(cell => {
-      const inserted = insertCell.run(newBoardId, cell.position, cell.title, cell.image_name, cell.illustration_path, cell.completed, cell.completed_at)
+    const clonedCells = sourceCells.map((cell) => {
+      const inserted = insertCell.run(
+        newBoardId,
+        cell.position,
+        cell.title,
+        cell.image_name,
+        cell.illustration_path,
+        cell.completed,
+        cell.completed_at,
+        cell.note,
+        cell.location_name,
+      )
       return { ...cell, id: Number(inserted.lastInsertRowid) }
     })
 
@@ -561,17 +563,16 @@ router.post('/:id/clone', asyncRoute(async (req: Request, res: Response): Promis
     throw err
   }
 
-  const board = db.prepare('SELECT * FROM boards WHERE id = ?').get(newBoardId)
+  const board = db.prepare('SELECT * FROM boards WHERE id = ?').get(newBoardId) as BoardRow | undefined
   if (!board) {
     res.status(404).json({ success: false, error: 'Bingo卡不存在' } as ApiResponse)
     return
   }
-  const cells = getBoardCells(db, newBoardId)
   const detail: BoardDetail = {
     ...boardRowToBoard(board),
     completedCount: countCompletedCells(db, newBoardId),
     totalCount: source.grid_size * source.grid_size,
-    cells,
+    cells: getBoardCells(newBoardId, db),
   }
 
   res.status(201).json({ success: true, data: detail } as ApiResponse<BoardDetail>)
@@ -584,7 +585,7 @@ router.patch('/:id/publish', (req: Request, res: Response): void => {
   const db = getDb()
   const boardId = parseInt(req.params.id as string)
   const userId = req.user!.userId
-  const { publishedTemplateId } = req.body as { publishedTemplateId: number | null }
+  const { publishedTemplateId } = req.body as { publishedTemplateId: unknown }
 
   const board = db
     .prepare('SELECT id FROM boards WHERE id = ? AND user_id = ?')
@@ -595,19 +596,29 @@ router.patch('/:id/publish', (req: Request, res: Response): void => {
     return
   }
 
-  // Validate template exists and is active (if setting, not clearing)
-  if (publishedTemplateId != null) {
-    const tpl = db.prepare(
-      "SELECT id FROM templates WHERE id = ? AND status = 'active'"
-    ).get(publishedTemplateId) as any
-    if (!tpl) {
-      res.status(400).json({ success: false, error: '模板不存在或已下架' } as ApiResponse)
+  let targetTemplateId: number | null = null
+  if (publishedTemplateId !== null && publishedTemplateId !== undefined) {
+    if (
+      typeof publishedTemplateId !== 'number' ||
+      !Number.isInteger(publishedTemplateId) ||
+      publishedTemplateId <= 0
+    ) {
+      res.status(400).json({ success: false, error: '无效的模板 ID' } as ApiResponse)
       return
     }
+
+    const tpl = db
+      .prepare("SELECT id FROM templates WHERE id = ? AND user_id = ? AND status != 'deleted'")
+      .get(publishedTemplateId, userId) as { id: number } | undefined
+    if (!tpl) {
+      res.status(400).json({ success: false, error: '模板不存在或无权关联' } as ApiResponse)
+      return
+    }
+    targetTemplateId = tpl.id
   }
 
   db.prepare('UPDATE boards SET published_template_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
-    .run(publishedTemplateId, boardId)
+    .run(targetTemplateId, boardId)
 
   res.json({ success: true } as ApiResponse)
 })
@@ -633,60 +644,87 @@ router.put('/:id/cells', asyncRoute(async (req: Request, res: Response): Promise
     return
   }
 
-  const parsed = parseCells(req.body.cells, { gridSize: board.grid_size, complete: false })
+  const parsed = parseCellUpdates(req.body.cells, board.grid_size)
   if (!parsed.ok) {
     res.status(400).json({ success: false, error: parsed.error } as ApiResponse)
     return
   }
   const cells = parsed.value
 
-  const allTitles = cells.map(c => c.title).filter(Boolean).join('\n')
-  if (allTitles.trim()) {
-    const modResult = await checkText(req.user!.openid, allTitles, 2)
+  const textsToCheck = cells
+    .flatMap((c) => [c.title, c.note ?? '', c.locationName ?? ''])
+    .filter((t) => t.trim().length > 0)
+    .join('\n')
+  if (textsToCheck.trim()) {
+    const modResult = await checkText(req.user!.openid, textsToCheck, 2)
     if (!modResult.pass) {
       res.status(400).json({ success: false, error: '内容含违规信息，请修改后重试' } as ApiResponse)
       return
     }
   }
 
-  // illustration_path handling per cell:
-  //  - field present (a key/URL, or '' to clear)  → apply it verbatim
-  //  - field omitted (client isn't managing illustrations on this push):
-  //      • title unchanged → preserve the existing illustration. This is what
-  //        protects a freshly seeded starter board: the client's first cell
-  //        sync re-sends the seeded titles without illustrationPath, and the
-  //        seeded thumbnails must survive.
-  //      • title changed   → clear it, because an illustration tied to the old
-  //        word is stale once the word is reassigned.
   const selectCell = db.prepare(
-    'SELECT title, illustration_path FROM cells WHERE board_id = ? AND position = ?'
+    'SELECT title, image_name, illustration_path, completed, completed_at, note, location_name FROM cells WHERE board_id = ? AND position = ?',
   )
-  const updateStmt = db.prepare(
-    'UPDATE cells SET title = ?, illustration_path = ?, completed = ? WHERE board_id = ? AND position = ?'
+  const updateClearPhotoStmt = db.prepare(
+    "UPDATE cells SET title = ?, illustration_path = ?, image_name = '', completed = 0, completed_at = NULL, note = ?, location_name = ? WHERE board_id = ? AND position = ?",
   )
+  const updateCompleteStmt = db.prepare(
+    'UPDATE cells SET title = ?, illustration_path = ?, completed = 1, completed_at = CASE WHEN completed = 1 AND completed_at IS NOT NULL THEN completed_at ELSE CURRENT_TIMESTAMP END, note = ?, location_name = ? WHERE board_id = ? AND position = ?',
+  )
+  const updateUncompleteStmt = db.prepare(
+    'UPDATE cells SET title = ?, illustration_path = ?, completed = 0, completed_at = NULL, note = ?, location_name = ? WHERE board_id = ? AND position = ?',
+  )
+
+  const imagesToDelete: string[] = []
   const updateAll = db.transaction((): 200 | 404 | 409 => {
-    const currentBoard = db.prepare('SELECT grid_size FROM boards WHERE id = ? AND user_id = ?')
+    const currentBoard = db
+      .prepare('SELECT grid_size FROM boards WHERE id = ? AND user_id = ?')
       .get(boardId, userId) as { grid_size: number } | undefined
     if (!currentBoard) return 404
-    if (cells.some(cell => cell.position >= currentBoard.grid_size * currentBoard.grid_size)) return 409
+    if (cells.some((cell) => cell.position >= currentBoard.grid_size * currentBoard.grid_size)) return 409
 
     for (const cell of cells) {
-      const completed = cell.completed ? 1 : 0
+      const existing = selectCell.get(boardId, cell.position) as
+        | {
+          title: string
+          image_name: string
+          illustration_path: string
+          completed: number
+          completed_at: string | null
+          note: string
+          location_name: string
+        }
+        | undefined
+
       let illustPath: string
       if (cell.illustrationPath !== undefined) {
         illustPath = sanitizeIllustrationKey(cell.illustrationPath || '')
       } else {
-        const existing = selectCell.get(boardId, cell.position) as
-          | { title: string; illustration_path: string }
-          | undefined
-        illustPath =
-          existing && existing.title === cell.title ? existing.illustration_path || '' : ''
+        illustPath = existing && existing.title === cell.title ? existing.illustration_path || '' : ''
       }
-      updateStmt.run(cell.title, illustPath, completed, boardId, cell.position)
+
+      const nextNote = cell.note !== undefined ? cell.note : (existing?.note ?? '')
+      const nextLocation = cell.locationName !== undefined ? cell.locationName : (existing?.location_name ?? '')
+
+      if (cell.clearPhoto) {
+        if (existing?.image_name) {
+          imagesToDelete.push(existing.image_name)
+        }
+        updateClearPhotoStmt.run(cell.title, illustPath, nextNote, nextLocation, boardId, cell.position)
+      } else {
+        const nextCompleted = cell.completed !== undefined ? (cell.completed ? 1 : 0) : (existing?.completed ?? 0)
+        if (nextCompleted === 1) {
+          updateCompleteStmt.run(cell.title, illustPath, nextNote, nextLocation, boardId, cell.position)
+        } else {
+          updateUncompleteStmt.run(cell.title, illustPath, nextNote, nextLocation, boardId, cell.position)
+        }
+      }
     }
     db.prepare('UPDATE boards SET updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(boardId)
     return 200
   })
+
   const status = updateAll()
   if (status !== 200) {
     const error = status === 404 ? 'Bingo卡不存在' : 'Bingo卡尺寸已变更，请刷新后重试'
@@ -694,8 +732,84 @@ router.put('/:id/cells', asyncRoute(async (req: Request, res: Response): Promise
     return
   }
 
-  const updatedCells = getBoardCells(db, boardId)
+  if (imagesToDelete.length > 0) {
+    const storage = getStorage()
+    for (const imageName of imagesToDelete) {
+      await deleteUnreferencedMedia(db, storage, imageName)
+    }
+  }
+
+  const updatedCells = getBoardCells(boardId, db)
   res.json({ success: true, data: updatedCells } as ApiResponse<Cell[]>)
+}))
+
+/**
+ * DELETE /api/boards/:id/cells/:position/photo
+ */
+router.delete('/:id/cells/:position/photo', asyncRoute(async (req: Request, res: Response): Promise<void> => {
+  const db = getDb()
+  const boardId = parseInt(req.params.id as string)
+  const userId = req.user!.userId
+  const rawPosition = String(req.params.position ?? '')
+
+  if (!/^\d+$/.test(rawPosition)) {
+    res.status(400).json({ success: false, error: '无效的格子位置' } as ApiResponse)
+    return
+  }
+  const position = Number(rawPosition)
+
+  const board = db
+    .prepare('SELECT id, grid_size FROM boards WHERE id = ? AND user_id = ?')
+    .get(boardId, userId) as { id: number; grid_size: number } | undefined
+
+  if (!board) {
+    res.status(404).json({ success: false, error: 'Bingo卡不存在' } as ApiResponse)
+    return
+  }
+
+  const maxPos = board.grid_size * board.grid_size
+  if (!Number.isSafeInteger(position) || position < 0 || position >= maxPos) {
+    res.status(400).json({ success: false, error: `格子位置必须在 0~${maxPos - 1} 之间` } as ApiResponse)
+    return
+  }
+
+  const clearCellPhoto = db.transaction((): { outcome: 'ok'; oldImage: string } | { outcome: 'not_found' } | { outcome: 'out_of_bounds'; maxPos: number } => {
+    const currentBoard = db
+      .prepare('SELECT grid_size FROM boards WHERE id = ? AND user_id = ?')
+      .get(boardId, userId) as { grid_size: number } | undefined
+    if (!currentBoard) return { outcome: 'not_found' }
+
+    const currentMax = currentBoard.grid_size * currentBoard.grid_size
+    if (position >= currentMax) return { outcome: 'out_of_bounds', maxPos: currentMax }
+
+    const cell = db
+      .prepare('SELECT image_name FROM cells WHERE board_id = ? AND position = ?')
+      .get(boardId, position) as { image_name: string } | undefined
+
+    const oldImage = cell?.image_name || ''
+    db.prepare(
+      "UPDATE cells SET image_name = '', completed = 0, completed_at = NULL WHERE board_id = ? AND position = ?",
+    ).run(boardId, position)
+    db.prepare('UPDATE boards SET updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(boardId)
+
+    return { outcome: 'ok', oldImage }
+  })
+
+  const result = clearCellPhoto()
+  if (result.outcome === 'not_found') {
+    res.status(404).json({ success: false, error: 'Bingo卡不存在' } as ApiResponse)
+    return
+  }
+  if (result.outcome === 'out_of_bounds') {
+    res.status(400).json({ success: false, error: `格子位置必须在 0~${result.maxPos - 1} 之间` } as ApiResponse)
+    return
+  }
+
+  if (result.oldImage) {
+    await deleteUnreferencedMedia(db, getStorage(), result.oldImage)
+  }
+
+  res.json({ success: true, data: { cells: getBoardCells(boardId, db) } } as ApiResponse<{ cells: Cell[] }>)
 }))
 
 /**
@@ -708,7 +822,7 @@ router.patch('/:id/favorite', (req: Request, res: Response): void => {
 
   const board = db
     .prepare('SELECT id, is_favorite FROM boards WHERE id = ? AND user_id = ?')
-    .get(boardId, userId) as any
+    .get(boardId, userId) as { id: number; is_favorite: number } | undefined
 
   if (!board) {
     res.status(404).json({ success: false, error: 'Bingo卡不存在' } as ApiResponse)

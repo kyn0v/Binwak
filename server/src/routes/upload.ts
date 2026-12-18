@@ -1,13 +1,17 @@
-import { Router, Request, Response } from 'express'
+import crypto from 'crypto'
 import path from 'path'
-import { config } from '../config'
+import { Router, Request, Response } from 'express'
 import { getDb } from '../db/database'
 import { authMiddleware } from '../middleware/auth'
 import { asyncRoute } from '../middleware/asyncRoute'
 import { getStorage, validateStorageKey } from '../services/storage'
-import { checkImage, checkImageSync } from '../services/moderation'
-import { prepareImageForStorage, cleanupFiles } from '../services/imageProcessing'
-import { imageMulter } from '../services/imageUpload'
+import { checkImage } from '../services/moderation'
+import {
+  ImageUploadError,
+  cleanupUploadedFile,
+  imageMulter,
+  processAndStoreImage,
+} from '../services/imageUpload'
 import { deleteUnreferencedMedia } from '../services/mediaReferences'
 import type { UploadResponse, ApiResponse } from '../../../shared/types'
 
@@ -49,132 +53,220 @@ router.get('/presigned', asyncRoute(async (req: Request, res: Response): Promise
 // Multer storage (always save locally first; OSS mode uploads then deletes local)
 const upload = imageMulter({ maxBytes: 10 * 1024 * 1024 })
 
+function parseStrictIntField(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) ? value : null
+  }
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!/^-?\d+$/.test(trimmed)) return null
+  const parsed = Number(trimmed)
+  return Number.isSafeInteger(parsed) ? parsed : null
+}
+
+function hasFieldValue(value: unknown): boolean {
+  if (value === undefined || value === null) return false
+  if (typeof value === 'string') return value.trim().length > 0
+  return true
+}
+
 /**
  * POST /api/upload
  *
  * Form data:
  * - image: image file
- * - boardId: board ID
- * - position: cell position
+ * - boardId: optional board ID (must be paired with position)
+ * - position: optional cell position (must be paired with boardId)
  */
 router.post('/', upload.single('image'), asyncRoute(async (req: Request, res: Response): Promise<void> => {
+  let fileConsumed = false
+  try {
+    if (!req.file) {
+      res.status(400).json({ success: false, error: '没有上传文件' } as ApiResponse)
+      return
+    }
+
+    const userId = req.user!.userId
+    const hasBoardId = hasFieldValue(req.body?.boardId)
+    const hasPosition = hasFieldValue(req.body?.position)
+
+    let targetCell: { boardId: number; position: number } | null = null
+    if (hasBoardId || hasPosition) {
+      if (!hasBoardId || !hasPosition) {
+        res.status(400).json({ success: false, error: 'boardId 和 position 必须同时提供' } as ApiResponse)
+        return
+      }
+
+      const boardId = parseStrictIntField(req.body.boardId)
+      const position = parseStrictIntField(req.body.position)
+
+      if (boardId === null || boardId <= 0) {
+        res.status(400).json({ success: false, error: '无效的 boardId' } as ApiResponse)
+        return
+      }
+      if (position === null) {
+        res.status(400).json({ success: false, error: '无效的 position' } as ApiResponse)
+        return
+      }
+
+      // Pre-validate board ownership and position bounds before Sharp / moderation / storage write.
+      const db = getDb()
+      const board = db
+        .prepare('SELECT id, grid_size FROM boards WHERE id = ? AND user_id = ?')
+        .get(boardId, userId) as { id: number; grid_size: number } | undefined
+
+      if (!board) {
+        res.status(404).json({ success: false, error: 'Bingo卡不存在' } as ApiResponse)
+        return
+      }
+
+      const maxPos = board.grid_size * board.grid_size
+      if (position < 0 || position >= maxPos) {
+        res.status(400).json({ success: false, error: `位置必须在 0~${maxPos - 1} 之间` } as ApiResponse)
+        return
+      }
+
+      targetCell = { boardId, position }
+    }
+
+    const storageDriver = getStorage()
+    fileConsumed = true
+    const { storageKey: key, url } = await processAndStoreImage({
+      file: req.file,
+      storageKey: (fileName) => targetCell
+        ? `photos/u${userId}/b${targetCell.boardId}/${fileName}`
+        : `photos/u${userId}/${fileName}`,
+    })
+
+    const removeUploadedFile = async () => {
+      await deleteUnreferencedMedia(getDb(), storageDriver, key)
+    }
+
+    if (targetCell) {
+      const db = getDb()
+      const { boardId, position } = targetCell
+      type CommitResult =
+        | { outcome: 'not_found' }
+        | { outcome: 'conflict' }
+        | { outcome: 'ok'; oldImageName: string | null }
+
+      let commitResult: CommitResult
+      try {
+        const commitCellUpload = db.transaction((): CommitResult => {
+          const board = db
+            .prepare('SELECT id, grid_size FROM boards WHERE id = ? AND user_id = ?')
+            .get(boardId, userId) as { id: number; grid_size: number } | undefined
+
+          if (!board) {
+            return { outcome: 'not_found' }
+          }
+
+          const maxPos = board.grid_size * board.grid_size
+          if (position < 0 || position >= maxPos) {
+            return { outcome: 'conflict' }
+          }
+
+          const oldCell = db
+            .prepare('SELECT image_name FROM cells WHERE board_id = ? AND position = ?')
+            .get(boardId, position) as { image_name: string } | undefined
+
+          if (!oldCell) {
+            return { outcome: 'conflict' }
+          }
+
+          const updated = db.prepare(
+            'UPDATE cells SET completed = 1, image_name = ?, completed_at = CURRENT_TIMESTAMP WHERE board_id = ? AND position = ?'
+          ).run(key, boardId, position)
+
+          if (updated.changes === 0) {
+            return { outcome: 'conflict' }
+          }
+
+          db.prepare('UPDATE boards SET updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(boardId)
+
+          return { outcome: 'ok', oldImageName: oldCell.image_name || null }
+        })
+
+        commitResult = commitCellUpload()
+      } catch (err) {
+        await removeUploadedFile().catch(() => {})
+        console.error('[Upload] Cell update error:', err)
+        res.status(500).json({ success: false, error: '保存图片记录失败' } as ApiResponse)
+        return
+      }
+
+      if (commitResult.outcome === 'not_found') {
+        await removeUploadedFile()
+        res.status(404).json({ success: false, error: 'Bingo卡不存在' } as ApiResponse)
+        return
+      }
+
+      if (commitResult.outcome === 'conflict') {
+        await removeUploadedFile()
+        res.status(409).json({ success: false, error: 'Bingo卡尺寸已变更，该格子不再存在' } as ApiResponse)
+        return
+      }
+
+      if (commitResult.oldImageName && commitResult.oldImageName !== key) {
+        await deleteUnreferencedMedia(db, storageDriver, commitResult.oldImageName)
+      }
+    }
+
+    // ── Async image moderation (non-blocking) ──
+    checkImage(req.user!.openid, url, 4).catch((err) => {
+      console.warn('[Upload] Image moderation submission failed:', err?.message)
+    })
+
+    const response: ApiResponse<UploadResponse> = {
+      success: true,
+      data: { fileName: key, url },
+    }
+    res.json(response)
+  } catch (err) {
+    if (err instanceof ImageUploadError) {
+      res.status(err.statusCode).json({ success: false, error: err.message } as ApiResponse)
+      return
+    }
+    throw err
+  } finally {
+    if (!fileConsumed) {
+      await cleanupUploadedFile(req.file)
+    }
+  }
+}))
+
+/**
+ * POST /api/upload/illustration
+ *
+ * V2 UGC cell artwork upload (independent of the legacy illustrations word dictionary).
+ * Form data:
+ * - image: image file
+ */
+router.post('/illustration', upload.single('image'), asyncRoute(async (req: Request, res: Response): Promise<void> => {
   if (!req.file) {
     res.status(400).json({ success: false, error: '没有上传文件' } as ApiResponse)
     return
   }
 
-  const storageDriver = getStorage()
-  const tempFilePath = req.file.path || path.join(config.uploadDir, req.file.filename)
-
-  let preparedImage
+  const userId = req.user!.userId
   try {
-    preparedImage = await prepareImageForStorage(tempFilePath, req.file.mimetype)
+    const { storageKey, url } = await processAndStoreImage({
+      file: req.file,
+      storageKey: (fileName) => `illustrations/u${userId}/${crypto.randomUUID()}${path.extname(fileName)}`,
+      openid: req.user!.openid,
+    })
+
+    res.json({
+      success: true,
+      data: { illustrationPath: storageKey, illustrationUrl: url },
+    } as ApiResponse<{ illustrationPath: string; illustrationUrl: string }>)
   } catch (err) {
-    console.error('[Upload] Image normalization error:', err)
-    await cleanupFiles([tempFilePath])
-    res.status(500).json({ success: false, error: '图片处理失败' } as ApiResponse)
-    return
-  }
-
-  // Sync image moderation check (blocking, before storage)
-  const imageCheckResult = await checkImageSync(preparedImage.filePath)
-  if (!imageCheckResult.pass) {
-    console.warn('[Upload] Image rejected by moderation:', imageCheckResult)
-    await cleanupFiles([preparedImage.filePath, ...preparedImage.cleanupPaths])
-    res.status(400).json({ success: false, error: '图片内容不合规，请更换图片' } as ApiResponse)
-    return
-  }
-
-  let storageResult
-  try {
-    // Use structured key: photos/u{userId}/b{boardId}/{hash}.ext or photos/u{userId}/{hash}.ext
-    const rawBoardId = req.body.boardId ? parseInt(req.body.boardId) : null
-    const boardId = (rawBoardId !== null && Number.isFinite(rawBoardId)) ? rawBoardId : null
-    const userId = req.user!.userId
-    const photoKey = boardId
-      ? `photos/u${userId}/b${boardId}/${preparedImage.fileName}`
-      : `photos/u${userId}/${preparedImage.fileName}`
-    storageResult = await storageDriver.saveAs(preparedImage.filePath, photoKey)
-  } catch (err) {
-    console.error('[Upload] Storage save error:', err)
-    await cleanupFiles([preparedImage.filePath, ...preparedImage.cleanupPaths])
-    res.status(500).json({ success: false, error: '文件存储失败' } as ApiResponse)
-    return
-  }
-
-  await cleanupFiles(preparedImage.cleanupPaths)
-
-  const { key } = storageResult
-  // Always expose a viewable (signed for private OSS) URL — both the WeChat
-  // moderation fetch below and the client preview need a URL that actually
-  // resolves against a private bucket.
-  const url = storageDriver.getImageUrl(key)
-
-  const removeUploadedFile = async () => {
-    await deleteUnreferencedMedia(getDb(), storageDriver, key)
-  }
-
-  // If boardId and position provided, update cell automatically
-  const rawBoardId2 = req.body.boardId ? parseInt(req.body.boardId) : null
-  const rawPosition = req.body.position !== undefined ? parseInt(req.body.position) : null
-  const boardId = (rawBoardId2 !== null && Number.isFinite(rawBoardId2)) ? rawBoardId2 : null
-  const position = (rawPosition !== null && Number.isFinite(rawPosition)) ? rawPosition : null
-
-  if (boardId !== null && position !== null) {
-    const db = getDb()
-    // Verify board belongs to current user
-    const board = db
-      .prepare('SELECT id, grid_size FROM boards WHERE id = ? AND user_id = ?')
-      .get(boardId, req.user!.userId) as { id: number; grid_size: number } | undefined
-
-    if (!board) {
-      await removeUploadedFile()
-      res.status(404).json({ success: false, error: 'Bingo卡不存在' } as ApiResponse)
+    if (err instanceof ImageUploadError) {
+      res.status(err.statusCode).json({ success: false, error: err.message } as ApiResponse)
       return
     }
-
-    // Validate position range
-    const maxPos = board.grid_size * board.grid_size
-    if (position < 0 || position >= maxPos) {
-      await removeUploadedFile()
-      res.status(400).json({ success: false, error: `位置必须在 0~${maxPos - 1} 之间` } as ApiResponse)
-      return
-    }
-
-    // Replace DB reference first; delete the old object only after the DB commit.
-    const oldCell = db
-      .prepare('SELECT image_name FROM cells WHERE board_id = ? AND position = ?')
-      .get(boardId, position) as { image_name: string } | undefined
-
-    try {
-      // Store key (not fileName) for OSS compatibility
-      db.prepare(
-        'UPDATE cells SET completed = 1, image_name = ?, completed_at = CURRENT_TIMESTAMP WHERE board_id = ? AND position = ?'
-      ).run(key, boardId, position)
-
-      db.prepare('UPDATE boards SET updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(boardId)
-    } catch (err) {
-      await removeUploadedFile().catch(() => {})
-      console.error('[Upload] Cell update error:', err)
-      res.status(500).json({ success: false, error: '保存图片记录失败' } as ApiResponse)
-      return
-    }
-
-    if (oldCell?.image_name) {
-      await deleteUnreferencedMedia(db, storageDriver, oldCell.image_name)
-    }
+    throw err
   }
-
-  // ── Async image moderation (non-blocking) ──
-  checkImage(req.user!.openid, url, 4).catch((err) => {
-    console.warn('[Upload] Image moderation submission failed:', err?.message)
-  })
-
-  const response: ApiResponse<UploadResponse> = {
-    success: true,
-    data: { fileName: key, url },
-  }
-  res.json(response)
 }))
 
 export default router

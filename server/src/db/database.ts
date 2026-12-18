@@ -4,7 +4,7 @@ import path from 'path'
 import { config } from '../config'
 import { runMigrations } from './migrate'
 
-let db: Database.Database
+let db: Database.Database | null = null
 
 export const SYSTEM_ADMIN_OPENID = '__system_admin__'
 export const SYSTEM_ADMIN_DISPLAY_NAME = 'Binwak'
@@ -68,9 +68,23 @@ function initDb(database: Database.Database) {
     path.resolve(__dirname, 'schema.sql'),
     'utf-8'
   )
-  database.exec(schema)
 
-  runMigrations(database)
+  const existingTables = new Set(
+    (database.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>)
+      .map((row) => row.name)
+  )
+  const hasExistingCoreTables = ['users', 'boards', 'cells', 'templates', 'template_cells', 'illustrations']
+    .every((table) => existingTables.has(table))
+
+  if (hasExistingCoreTables) {
+    // Run migrations before schema.sql on existing DBs so newly added columns
+    // exist before CREATE INDEX IF NOT EXISTS statements in schema.sql execute.
+    runMigrations(database)
+    database.exec(schema)
+  } else {
+    database.exec(schema)
+    runMigrations(database)
+  }
 
   ensureSystemAdminUser(database)
 }
@@ -95,7 +109,9 @@ export function ensureSystemAdminUser(database: Database.Database = getDb()): nu
 
 export function closeDb(): void {
   if (db) {
-    db.close()
+    const current = db
+    db = null
+    current.close()
     console.log('[DB] SQLite closed')
   }
 }

@@ -208,6 +208,66 @@ describe('Templates API', () => {
       expect(res.body.data.templates[1].id).toBe(res1.body.data.id)
     })
 
+    it('sorts by popular (is_pinned DESC, use_count DESC, created_at DESC)', async () => {
+      const { token } = createTestUser('pop-creator')
+      const { token: u1 } = createTestUser('pop-u1')
+      const { token: u2 } = createTestUser('pop-u2')
+      const db = getDb()
+
+      const tLow = await request(app)
+        .post('/api/templates')
+        .set('Authorization', authHeader(token))
+        .send(make3x3({ title: '低使用模板' }))
+
+      const tHigh = await request(app)
+        .post('/api/templates')
+        .set('Authorization', authHeader(token))
+        .send(make3x3({ title: '高使用模板' }))
+
+      const tPinned = await request(app)
+        .post('/api/templates')
+        .set('Authorization', authHeader(token))
+        .send(make3x3({ title: '置顶零使用模板' }))
+
+      await request(app).post(`/api/templates/${tHigh.body.data.id}/use`).set('Authorization', authHeader(u1))
+      await request(app).post(`/api/templates/${tHigh.body.data.id}/use`).set('Authorization', authHeader(u2))
+      await request(app).post(`/api/templates/${tLow.body.data.id}/use`).set('Authorization', authHeader(u1))
+      db.prepare('UPDATE templates SET is_pinned = 1 WHERE id = ?').run(tPinned.body.data.id)
+
+      const res = await request(app).get('/api/templates?sort=popular')
+      expect(res.status).toBe(200)
+      expect(res.body.data.templates.map((t: any) => t.title)).toEqual([
+        '置顶零使用模板',
+        '高使用模板',
+        '低使用模板',
+      ])
+    })
+
+    it('GET /api/templates/mine computes real isFavorite', async () => {
+      const { token } = createTestUser('mine-fav-user')
+      const t1 = await request(app)
+        .post('/api/templates')
+        .set('Authorization', authHeader(token))
+        .send(make3x3({ title: '已收藏的自建模板' }))
+      const t2 = await request(app)
+        .post('/api/templates')
+        .set('Authorization', authHeader(token))
+        .send(make3x3({ title: '未收藏的自建模板' }))
+
+      await request(app)
+        .post(`/api/templates/${t1.body.data.id}/favorite`)
+        .set('Authorization', authHeader(token))
+
+      const res = await request(app)
+        .get('/api/templates/mine')
+        .set('Authorization', authHeader(token))
+
+      expect(res.status).toBe(200)
+      const byId = new Map<number, any>(res.body.data.templates.map((t: any) => [t.id, t]))
+      expect(byId.get(t1.body.data.id).isFavorite).toBe(true)
+      expect(byId.get(t2.body.data.id).isFavorite).toBe(false)
+    })
+
     it('GET /api/templates/mine returns only current user templates', async () => {
       const userA = createTestUser('openid-A')
       const userB = createTestUser('openid-B')
@@ -289,8 +349,9 @@ describe('Templates API', () => {
       expect(res.status).toBe(401)
     })
 
-    it('creates a template successfully', async () => {
-      const { token } = createTestUser()
+    it('creates a template successfully and returns real authorName', async () => {
+      const { token, userId } = createTestUser()
+      getDb().prepare('UPDATE users SET nickname = ? WHERE id = ?').run('漫步达人', userId)
 
       const res = await request(app)
         .post('/api/templates')
@@ -300,9 +361,112 @@ describe('Templates API', () => {
       expect(res.status).toBe(201)
       expect(res.body.success).toBe(true)
       expect(res.body.data.title).toBe('我的模板')
+      expect(res.body.data.authorName).toBe('漫步达人')
+      expect(res.body.data.visibility).toBe('public')
       expect(res.body.data.isPinned).toBe(false)
       expect(res.body.data.favoriteCount).toBe(0)
       expect(res.body.data.useCount).toBe(0)
+    })
+
+    it('supports unlisted visibility: hidden from Plaza list, readable by id, usable with sourceTemplateId', async () => {
+      const { token: creatorToken } = createTestUser('unlisted-creator')
+      const { token: friendToken } = createTestUser('unlisted-friend')
+
+      const createRes = await request(app)
+        .post('/api/templates')
+        .set('Authorization', authHeader(creatorToken))
+        .send(make3x3({ title: '好友私密分享卡', visibility: 'unlisted' }))
+
+      expect(createRes.status).toBe(201)
+      expect(createRes.body.data.visibility).toBe('unlisted')
+      const templateId = createRes.body.data.id
+
+      // Excluded from public Plaza list
+      const listRes = await request(app).get('/api/templates')
+      expect(listRes.status).toBe(200)
+      expect(listRes.body.data.templates.some((t: any) => t.id === templateId)).toBe(false)
+
+      // Readable directly via GET /api/templates/:id
+      const detailRes = await request(app).get(`/api/templates/${templateId}`)
+      expect(detailRes.status).toBe(200)
+      expect(detailRes.body.data.title).toBe('好友私密分享卡')
+      expect(detailRes.body.data.visibility).toBe('unlisted')
+
+      // Usable via POST /api/templates/:id/use and persists sourceTemplateId + consistent Board fields
+      const useRes = await request(app)
+        .post(`/api/templates/${templateId}/use`)
+        .set('Authorization', authHeader(friendToken))
+      expect(useRes.status).toBe(201)
+      expect(useRes.body.data.sourceTemplateId).toBe(templateId)
+      expect(useRes.body.data.isFavorite).toBe(false)
+      expect(useRes.body.data.publishedTemplateId).toBeNull()
+      expect(useRes.body.data.cells[0].completedAt).toBeUndefined()
+
+      // Rejects invalid visibility values
+      const badVis = await request(app)
+        .post('/api/templates')
+        .set('Authorization', authHeader(creatorToken))
+        .send(make3x3({ title: '非法可见性', visibility: 'secret' }))
+      expect(badVis.status).toBe(400)
+    })
+
+    it('snapshots UGC cells[].illustrationPath directly without legacy illustrations table and rejects unsafe keys', async () => {
+      const { token: creatorToken } = createTestUser('ugc-creator')
+      const { token: userToken } = createTestUser('ugc-user')
+
+      const cells = Array.from({ length: 9 }, (_, j) => ({
+        position: j,
+        title: `格${j}`,
+        ...(j === 0 ? { illustrationPath: 'illustrations/u1/ugc-art.png' } : {}),
+        ...(j === 1 ? { illustrationPath: 'templates/t9/snap.jpg' } : {}),
+      }))
+
+      const createRes = await request(app)
+        .post('/api/templates')
+        .set('Authorization', authHeader(creatorToken))
+        .send({ title: 'UGC配图模板', gridSize: 3, visibility: 'unlisted', cells })
+
+      expect(createRes.status).toBe(201)
+      expect(createRes.body.data.cells[0].illustrationPath).toBe('illustrations/u1/ugc-art.png')
+      expect(createRes.body.data.cells[0].imageUrl).toContain('illustrations/u1/ugc-art.png')
+      expect(createRes.body.data.cells[1].illustrationPath).toBe('templates/t9/snap.jpg')
+
+      const useRes = await request(app)
+        .post(`/api/templates/${createRes.body.data.id}/use`)
+        .set('Authorization', authHeader(userToken))
+      expect(useRes.status).toBe(201)
+      expect(useRes.body.data.cells[0].illustrationPath).toBe('illustrations/u1/ugc-art.png')
+      expect(useRes.body.data.cells[1].illustrationPath).toBe('templates/t9/snap.jpg')
+
+      // Reject private photos/ key
+      const badPrivate = await request(app)
+        .post('/api/templates')
+        .set('Authorization', authHeader(creatorToken))
+        .send({
+          title: '非法私图',
+          gridSize: 3,
+          cells: Array.from({ length: 9 }, (_, j) => ({
+            position: j,
+            title: `格${j}`,
+            ...(j === 0 ? { illustrationPath: 'photos/u99/secret.jpg' } : {}),
+          })),
+        })
+      expect(badPrivate.status).toBe(400)
+
+      // Reject path-traversal key
+      const badTraversal = await request(app)
+        .post('/api/templates')
+        .set('Authorization', authHeader(creatorToken))
+        .send({
+          title: '路径穿越',
+          gridSize: 3,
+          cells: Array.from({ length: 9 }, (_, j) => ({
+            position: j,
+            title: `格${j}`,
+            ...(j === 0 ? { illustrationPath: 'illustrations/../../etc/passwd' } : {}),
+          })),
+        })
+      expect(badTraversal.status).toBe(400)
     })
 
     it('validates required fields', async () => {

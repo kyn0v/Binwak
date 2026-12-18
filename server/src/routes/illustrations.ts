@@ -1,14 +1,18 @@
 import { Router, Request, Response } from 'express'
-import path from 'path'
-import { config } from '../config'
 import { getDb } from '../db/database'
 import { authMiddleware } from '../middleware/auth'
 import { asyncRoute } from '../middleware/asyncRoute'
 import { getStorage } from '../services/storage'
-import { checkImageSync } from '../services/moderation'
-import { prepareImageForStorage, cleanupFiles } from '../services/imageProcessing'
-import { imageMulter, upsertIllustration } from '../services/imageUpload'
+import {
+  ImageUploadError,
+  cleanupUploadedFile,
+  imageMulter,
+  processAndStoreImage,
+  upsertIllustration,
+} from '../services/imageUpload'
 import type { ApiResponse, Illustration } from '../../../shared/types'
+
+const MAX_MATCH_WORDS = 100
 
 const router = Router()
 router.use(authMiddleware)
@@ -83,8 +87,12 @@ async function matchWords(req: Request, res: Response, words: string[]): Promise
  * Body: { words: string[] }
  */
 router.post('/match', asyncRoute(async (req: Request, res: Response): Promise<void> => {
-  const words: string[] = Array.isArray(req.body?.words) ? req.body.words : []
-  await matchWords(req, res, words.map(w => String(w).trim()).filter(Boolean))
+  const rawWords: unknown[] = Array.isArray(req.body?.words) ? req.body.words : []
+  if (rawWords.length > MAX_MATCH_WORDS) {
+    res.status(400).json({ success: false, error: `单次最多匹配 ${MAX_MATCH_WORDS} 个词语` } as ApiResponse)
+    return
+  }
+  await matchWords(req, res, rawWords.map(w => String(w).trim()).filter(Boolean))
 }))
 
 /**
@@ -93,76 +101,60 @@ router.post('/match', asyncRoute(async (req: Request, res: Response): Promise<vo
  * Form data: image (file), word (string)
  */
 router.post('/', upload.single('image'), asyncRoute(async (req: Request, res: Response): Promise<void> => {
-  const word = (req.body.word || '').trim()
-  if (!word) {
-    res.status(400).json({ success: false, error: '请提供词语' } as ApiResponse)
-    return
-  }
-  if (!req.file) {
-    res.status(400).json({ success: false, error: '请上传图片' } as ApiResponse)
-    return
-  }
-
-  const userId = req.user!.userId
-  const storageDriver = getStorage()
-  const tempFilePath = req.file.path || path.join(config.uploadDir, req.file.filename)
-
-  // Process image
-  let preparedImage
+  let fileConsumed = false
   try {
-    preparedImage = await prepareImageForStorage(tempFilePath, req.file.mimetype)
+    const word = (req.body.word || '').trim()
+    if (!word) {
+      res.status(400).json({ success: false, error: '请提供词语' } as ApiResponse)
+      return
+    }
+    if (!req.file) {
+      res.status(400).json({ success: false, error: '请上传图片' } as ApiResponse)
+      return
+    }
+
+    const userId = req.user!.userId
+    fileConsumed = true
+    const { storageKey, url } = await processAndStoreImage({
+      file: req.file,
+      storageKey: (fileName) => `illustrations/u${userId}/${fileName}`,
+      openid: req.user!.openid,
+    })
+
+    const db = getDb()
+
+    try {
+      upsertIllustration(db, word, userId, storageKey)
+    } catch (err) {
+      console.error('[Illustration] DB save error:', err)
+      res.status(500).json({ success: false, error: '保存插画记录失败' } as ApiResponse)
+      return
+    }
+
+    const row = db.prepare(
+      'SELECT id, word, image_path, created_at FROM illustrations WHERE word = ? AND user_id = ?'
+    ).get(word, userId) as { id: number; word: string; image_path: string; created_at: string }
+
+    const illustration: Illustration = {
+      id: row.id,
+      word: row.word,
+      imagePath: row.image_path,
+      imageUrl: url,
+      createdAt: row.created_at,
+    }
+
+    res.status(201).json({ success: true, data: illustration } as ApiResponse)
   } catch (err) {
-    console.error('[Illustration] Image processing error:', err)
-    await cleanupFiles([tempFilePath])
-    res.status(500).json({ success: false, error: '图片处理失败' } as ApiResponse)
-    return
+    if (err instanceof ImageUploadError) {
+      res.status(err.statusCode).json({ success: false, error: err.message } as ApiResponse)
+      return
+    }
+    throw err
+  } finally {
+    if (!fileConsumed) {
+      await cleanupUploadedFile(req.file)
+    }
   }
-
-  // Moderation check
-  const imageCheck = await checkImageSync(preparedImage.filePath)
-  if (!imageCheck.pass) {
-    await cleanupFiles([preparedImage.filePath, ...preparedImage.cleanupPaths])
-    res.status(400).json({ success: false, error: '图片内容不合规，请更换图片' } as ApiResponse)
-    return
-  }
-
-  // Save with structured key: illustrations/u{userId}/{hash}.ext
-  const illustKey = `illustrations/u${userId}/${preparedImage.fileName}`
-  let storageResult
-  try {
-    storageResult = await storageDriver.saveAs(preparedImage.filePath, illustKey)
-  } catch (err) {
-    console.error('[Illustration] Storage save error:', err)
-    await cleanupFiles([preparedImage.filePath, ...preparedImage.cleanupPaths])
-    res.status(500).json({ success: false, error: '文件存储失败' } as ApiResponse)
-    return
-  }
-
-  await cleanupFiles(preparedImage.cleanupPaths)
-
-  const db = getDb()
-
-  try {
-    upsertIllustration(db, word, userId, storageResult.key)
-  } catch (err) {
-    console.error('[Illustration] DB save error:', err)
-    res.status(500).json({ success: false, error: '保存插画记录失败' } as ApiResponse)
-    return
-  }
-
-  const row = db.prepare(
-    'SELECT id, word, image_path, created_at FROM illustrations WHERE word = ? AND user_id = ?'
-  ).get(word, userId) as { id: number; word: string; image_path: string; created_at: string }
-
-  const illustration: Illustration = {
-    id: row.id,
-    word: row.word,
-    imagePath: row.image_path,
-    imageUrl: storageDriver.getImageUrl(row.image_path),
-    createdAt: row.created_at,
-  }
-
-  res.status(201).json({ success: true, data: illustration } as ApiResponse)
 }))
 
 /**

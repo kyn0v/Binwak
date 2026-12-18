@@ -54,6 +54,52 @@ interface LegacyColumn {
   dflt_value: string | null
 }
 
+interface ExpectedBaselineColumn {
+  table: string
+  name: string
+  type: string
+  notnull: number
+  defaultValues: ReadonlyArray<string | null>
+}
+
+function baselineExistingColumns(
+  db: Database.Database,
+  applied: Set<string>,
+  version: string,
+  label: string,
+  expected: ReadonlyArray<ExpectedBaselineColumn>,
+): void {
+  if (applied.has(version)) return
+  const columns = expected.map((column) => {
+    const rows = db.prepare(`PRAGMA table_info(${column.table})`).all() as LegacyColumn[]
+    return { expected: column, actual: rows.find((row) => row.name === column.name) }
+  })
+  if (columns.every((column) => column.actual === undefined)) return
+  const missing = columns.filter((column) => column.actual === undefined)
+  if (missing.length) {
+    throw new Error(
+      `Partial legacy schema for migration ${label}; missing ${missing
+        .map((column) => `${column.expected.table}.${column.expected.name}`)
+        .join(', ')}. Restore a complete backup before retrying.`,
+    )
+  }
+  const incompatible = columns.filter(
+    ({ expected: exp, actual }) =>
+      actual?.type.toUpperCase() !== exp.type ||
+      actual.notnull !== exp.notnull ||
+      !exp.defaultValues.includes(actual.dflt_value),
+  )
+  if (incompatible.length) {
+    throw new Error(
+      `Incompatible legacy schema for migration ${label}: ${incompatible
+        .map((column) => `${column.expected.table}.${column.expected.name}`)
+        .join(', ')}. Restore a complete backup before retrying.`,
+    )
+  }
+  db.prepare('INSERT INTO schema_migrations (version) VALUES (?)').run(version)
+  applied.add(version)
+}
+
 /**
  * Databases created before the migration system existed already had migration
  * 0001's columns applied by the old ad-hoc ALTER loop. Detect that case and
@@ -61,29 +107,26 @@ interface LegacyColumn {
  * duplicate-column error).
  */
 function baselineLegacyDb(db: Database.Database, applied: Set<string>): void {
-  if (applied.has('0001_add_user_and_template_columns')) return
-  const expected = [
-    { table: 'users', name: 'kind', notnull: 1, defaultValue: "'wechat'" },
-    { table: 'users', name: 'image_storage', notnull: 1, defaultValue: "'local'" },
-    { table: 'template_cells', name: 'image_path', notnull: 0, defaultValue: "''" },
-  ]
-  const columns = expected.map(column => {
-    const rows = db.prepare(`PRAGMA table_info(${column.table})`).all() as LegacyColumn[]
-    return { expected: column, actual: rows.find(row => row.name === column.name) }
-  })
-  if (columns.every(column => column.actual === undefined)) return
-  const missing = columns.filter(column => column.actual === undefined)
-  if (missing.length) {
-    throw new Error(`Partial legacy schema for migration 0001; missing ${missing.map(column => `${column.expected.table}.${column.expected.name}`).join(', ')}. Restore a complete backup before retrying.`)
-  }
-  const incompatible = columns.filter(({ expected, actual }) =>
-    actual?.type.toUpperCase() !== 'TEXT' || actual.notnull !== expected.notnull || actual.dflt_value !== expected.defaultValue
-  )
-  if (incompatible.length) {
-    throw new Error(`Incompatible legacy schema for migration 0001: ${incompatible.map(column => `${column.expected.table}.${column.expected.name}`).join(', ')}. Restore a complete backup before retrying.`)
-  }
-  db.prepare('INSERT INTO schema_migrations (version) VALUES (?)').run('0001_add_user_and_template_columns')
-  applied.add('0001_add_user_and_template_columns')
+  baselineExistingColumns(db, applied, '0001_add_user_and_template_columns', '0001', [
+    { table: 'users', name: 'kind', type: 'TEXT', notnull: 1, defaultValues: ["'wechat'"] },
+    { table: 'users', name: 'image_storage', type: 'TEXT', notnull: 1, defaultValues: ["'local'"] },
+    { table: 'template_cells', name: 'image_path', type: 'TEXT', notnull: 0, defaultValues: ["''"] },
+  ])
+}
+
+/**
+ * Fresh databases initialized directly from schema.sql already contain all 4
+ * columns introduced in 0002_v2_columns.sql. Record 0002 as applied without
+ * re-running duplicate ALTER TABLE statements, and fail loudly if only a subset
+ * of those columns is present.
+ */
+function baselineV2Columns(db: Database.Database, applied: Set<string>): void {
+  baselineExistingColumns(db, applied, '0002_v2_columns', '0002', [
+    { table: 'boards', name: 'source_template_id', type: 'INTEGER', notnull: 0, defaultValues: ['NULL', null] },
+    { table: 'cells', name: 'note', type: 'TEXT', notnull: 1, defaultValues: ["''"] },
+    { table: 'cells', name: 'location_name', type: 'TEXT', notnull: 1, defaultValues: ["''"] },
+    { table: 'templates', name: 'visibility', type: 'TEXT', notnull: 1, defaultValues: ["'public'"] },
+  ])
 }
 
 /** Apply all pending migrations in order. Throws on the first failure. */
@@ -91,6 +134,7 @@ export function runMigrations(db: Database.Database): void {
   ensureMigrationsTable(db)
   const applied = appliedVersions(db)
   baselineLegacyDb(db, applied)
+  baselineV2Columns(db, applied)
 
   const record = db.prepare('INSERT INTO schema_migrations (version) VALUES (?)')
 
