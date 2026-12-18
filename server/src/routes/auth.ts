@@ -4,6 +4,7 @@ import { config } from '../config'
 import { getDb } from '../db/database'
 import { code2Session } from '../services/wechat'
 import { checkText } from '../services/moderation'
+import { createBoardWithCells } from '../services/boardService'
 import { authMiddleware, AuthRequest } from '../middleware/auth'
 import { asyncRoute } from '../middleware/asyncRoute'
 import type { LoginRequest, LoginResponse, ProfileResponse, UpdateProfileRequest, ApiResponse } from '../../../shared/types'
@@ -19,30 +20,33 @@ const STARTER_TEMPLATE_ID = 2 // Nice Try I — comes with cell illustrations bu
  */
 function seedStarterBoard(db: ReturnType<typeof getDb>, userId: number): void {
   const template = db
-    .prepare(`SELECT id, title, grid_size FROM templates WHERE id = ? AND status = 'active'`)
+    .prepare("SELECT id, title, grid_size FROM templates WHERE id = ? AND status = 'active'")
     .get(STARTER_TEMPLATE_ID) as { id: number; title: string; grid_size: number } | undefined
   if (!template) return
 
   const cells = db
-    .prepare(`SELECT position, title, image_path FROM template_cells WHERE template_id = ? ORDER BY position`)
+    .prepare('SELECT position, title, image_path FROM template_cells WHERE template_id = ? ORDER BY position')
     .all(template.id) as { position: number; title: string; image_path: string }[]
   if (!cells.length) return
 
-  const insertCell = db.prepare(`
-    INSERT INTO cells (board_id, position, title, illustration_path, completed)
-    VALUES (?, ?, ?, ?, 0)
-  `)
-
-  const tx = db.transaction(() => {
-    const boardResult = db
-      .prepare(`INSERT INTO boards (user_id, title, grid_size, theme, is_active) VALUES (?, ?, ?, 'mono', 1)`)
-      .run(userId, template.title, template.grid_size)
-    const boardId = boardResult.lastInsertRowid as number
-    for (const cell of cells) {
-      insertCell.run(boardId, cell.position, cell.title, cell.image_path || '')
-    }
-  })
-  tx()
+  createBoardWithCells(
+    {
+      userId,
+      title: template.title,
+      gridSize: template.grid_size,
+      theme: 'mono',
+      isActive: true,
+      deactivateExisting: false,
+      sourceTemplateId: template.id,
+      cells: cells.map((cell) => ({
+        position: cell.position,
+        title: cell.title,
+        illustrationPath: cell.image_path || '',
+        completed: false,
+      })),
+    },
+    db,
+  )
 }
 
 /** Generate access token + refresh token pair */
@@ -50,12 +54,12 @@ function generateTokens(userId: number, openid: string) {
   const accessToken = jwt.sign(
     { userId, openid },
     config.jwt.secret,
-    { expiresIn: config.jwt.expiresIn, issuer: 'binwak', audience: 'binwak-client' } as jwt.SignOptions
+    { expiresIn: config.jwt.expiresIn, issuer: 'binwak', audience: 'binwak-client' } as jwt.SignOptions,
   )
   const refreshToken = jwt.sign(
     { userId, openid, type: 'refresh' },
     config.jwt.refreshSecret,
-    { expiresIn: config.jwt.refreshExpiresIn, issuer: 'binwak', audience: 'binwak-client' } as jwt.SignOptions
+    { expiresIn: config.jwt.refreshExpiresIn, issuer: 'binwak', audience: 'binwak-client' } as jwt.SignOptions,
   )
   return { accessToken, refreshToken }
 }
@@ -80,13 +84,13 @@ router.post('/login', asyncRoute(async (req: Request, res: Response): Promise<vo
     // 2. Find or create user
     const db = getDb()
     let user = db.prepare('SELECT id, openid, nickname FROM users WHERE openid = ?').get(openid) as
-      | { id: number; openid: string; nickname: string }
+      | { id: number; openid: string; nickname: string | null }
       | undefined
 
     let isNewUser = false
     if (!user) {
-      // Generate unique default nickname
-      let defaultNickname = ''
+      // Generate unique default nickname; leave NULL on collision so SQLite UNIQUE never conflicts
+      let defaultNickname: string | null = null
       for (let i = 0; i < 10; i++) {
         const suffix = Math.random().toString(36).slice(2, 6)
         const candidate = `Binwak玩家_${suffix}`
@@ -97,7 +101,7 @@ router.post('/login', asyncRoute(async (req: Request, res: Response): Promise<vo
         }
       }
       const result = db.prepare('INSERT INTO users (openid, nickname) VALUES (?, ?)').run(openid, defaultNickname)
-      user = { id: result.lastInsertRowid as number, openid, nickname: defaultNickname }
+      user = { id: Number(result.lastInsertRowid), openid, nickname: defaultNickname }
       isNewUser = true
 
       // Seed a starter board from the default template (Nice Try I) so first launch isn't empty
@@ -188,7 +192,7 @@ router.get('/profile', authMiddleware, (req: AuthRequest, res: Response): void =
   try {
     const db = getDb()
     const user = db.prepare('SELECT id, nickname, image_storage FROM users WHERE id = ?').get(req.user!.userId) as
-      | { id: number; nickname: string; image_storage: string }
+      | { id: number; nickname: string | null; image_storage: string }
       | undefined
 
     if (!user) {
@@ -198,7 +202,11 @@ router.get('/profile', authMiddleware, (req: AuthRequest, res: Response): void =
 
     const response: ApiResponse<ProfileResponse> = {
       success: true,
-      data: { userId: user.id, nickname: user.nickname || '', imageStorage: (user.image_storage as 'local' | 'cloud') || 'local' },
+      data: {
+        userId: user.id,
+        nickname: user.nickname || '',
+        imageStorage: (user.image_storage as 'local' | 'cloud') || 'local',
+      },
     }
     res.json(response)
   } catch (err) {
@@ -222,21 +230,19 @@ router.put('/profile', authMiddleware, asyncRoute(async (req: AuthRequest, res: 
       return
     }
 
-    const db = getDb()
-
-    // Update imageStorage if provided
-    if (imageStorage !== undefined) {
-      if (imageStorage !== 'local' && imageStorage !== 'cloud') {
-        res.status(400).json({ success: false, error: '无效的图片存储模式' } as ApiResponse)
-        return
-      }
-      db.prepare('UPDATE users SET image_storage = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
-        .run(imageStorage, req.user!.userId)
+    // 1. Validate all inputs before any DB writes
+    if (imageStorage !== undefined && imageStorage !== 'local' && imageStorage !== 'cloud') {
+      res.status(400).json({ success: false, error: '无效的图片存储模式' } as ApiResponse)
+      return
     }
 
-    // Update nickname if provided
+    let trimmedNickname: string | undefined
     if (nickname !== undefined && nickname !== null) {
-      const trimmed = String(nickname).trim().slice(0, 20)
+      if (typeof nickname !== 'string') {
+        res.status(400).json({ success: false, error: '昵称必须为字符串' } as ApiResponse)
+        return
+      }
+      const trimmed = nickname.trim().slice(0, 20)
       if (!trimmed) {
         res.status(400).json({ success: false, error: '昵称不能为空' } as ApiResponse)
         return
@@ -247,31 +253,86 @@ router.put('/profile', authMiddleware, asyncRoute(async (req: AuthRequest, res: 
         res.status(400).json({ success: false, error: '内容含违规信息，请修改后重试' } as ApiResponse)
         return
       }
+      trimmedNickname = trimmed
+    }
 
-      const existing = db.prepare('SELECT id FROM users WHERE nickname = ? AND id != ?').get(trimmed, req.user!.userId) as any
-      if (existing) {
+    const db = getDb()
+    const userId = req.user!.userId
+
+    type UpdateOutcome =
+      | { status: 401 }
+      | { status: 409 }
+      | { status: 200; user: { id: number; nickname: string | null; image_storage: string } }
+
+    const applyUpdate = db.transaction((): UpdateOutcome => {
+      const current = db.prepare('SELECT id FROM users WHERE id = ?').get(userId) as { id: number } | undefined
+      if (!current) {
+        return { status: 401 }
+      }
+
+      if (trimmedNickname !== undefined) {
+        const existing = db
+          .prepare('SELECT id FROM users WHERE nickname = ? AND id != ?')
+          .get(trimmedNickname, userId) as { id: number } | undefined
+        if (existing) {
+          return { status: 409 }
+        }
+      }
+
+      const sets: string[] = []
+      const params: unknown[] = []
+      if (imageStorage !== undefined) {
+        sets.push('image_storage = ?')
+        params.push(imageStorage)
+      }
+      if (trimmedNickname !== undefined) {
+        sets.push('nickname = ?')
+        params.push(trimmedNickname)
+      }
+
+      if (sets.length > 0) {
+        sets.push('updated_at = CURRENT_TIMESTAMP')
+        params.push(userId)
+        db.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).run(...params)
+      }
+
+      const updated = db
+        .prepare('SELECT id, nickname, image_storage FROM users WHERE id = ?')
+        .get(userId) as { id: number; nickname: string | null; image_storage: string } | undefined
+
+      if (!updated) {
+        return { status: 401 }
+      }
+      return { status: 200, user: updated }
+    })
+
+    let outcome: UpdateOutcome
+    try {
+      outcome = applyUpdate()
+    } catch (err: any) {
+      if (err?.code === 'SQLITE_CONSTRAINT_UNIQUE') {
         res.status(409).json({ success: false, error: '该昵称已被使用，请换一个' } as ApiResponse)
         return
       }
-
-      try {
-        db.prepare('UPDATE users SET nickname = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
-          .run(trimmed, req.user!.userId)
-      } catch (err: any) {
-        if (err?.code === 'SQLITE_CONSTRAINT_UNIQUE') {
-          res.status(409).json({ success: false, error: '该昵称已被使用，请换一个' } as ApiResponse)
-          return
-        }
-        throw err
-      }
+      throw err
     }
 
-    const updated = db.prepare('SELECT id, nickname, image_storage FROM users WHERE id = ?').get(req.user!.userId) as
-      { id: number; nickname: string; image_storage: string }
+    if (outcome.status === 401) {
+      res.status(401).json({ success: false, error: '用户不存在，请重新登录' } as ApiResponse)
+      return
+    }
+    if (outcome.status === 409) {
+      res.status(409).json({ success: false, error: '该昵称已被使用，请换一个' } as ApiResponse)
+      return
+    }
 
     const response: ApiResponse<ProfileResponse> = {
       success: true,
-      data: { userId: updated.id, nickname: updated.nickname || '', imageStorage: (updated.image_storage as 'local' | 'cloud') || 'local' },
+      data: {
+        userId: outcome.user.id,
+        nickname: outcome.user.nickname || '',
+        imageStorage: (outcome.user.image_storage as 'local' | 'cloud') || 'local',
+      },
     }
     res.json(response)
   } catch (err) {

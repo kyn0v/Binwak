@@ -7,6 +7,7 @@ import { config } from './config'
 import { getDb } from './db/database'
 import { errorHandler } from './middleware/errorHandler'
 import { traceIdMiddleware } from './middleware/traceId'
+import { requireLoopbackInProduction } from './middleware/adminAuth'
 import authRoutes from './routes/auth'
 import boardRoutes from './routes/boards'
 import wordBankRoutes from './routes/wordbank'
@@ -127,6 +128,7 @@ export function createApp() {
     app.use('/api/auth/refresh', loginLimiter)
     app.use('/api/admin/login', adminLoginLimiter)
     app.use('/api/upload', uploadLimiter)
+    app.post('/api/illustrations', uploadLimiter)
     app.post('/api/feedback', feedbackLimiter)
     app.use('/api/moderation', moderationLimiter)
   }
@@ -140,7 +142,7 @@ export function createApp() {
   app.use('/api/templates', templateRoutes)
   app.use('/api/moderation', moderationRoutes)
   app.use('/api/feedback', feedbackRoutes)
-  app.use('/api/admin', adminRoutes)
+  app.use('/api/admin', requireLoopbackInProduction, adminRoutes)
 
   // Health check
   app.get('/api/health', (_req, res) => {

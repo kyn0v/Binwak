@@ -1,5 +1,5 @@
 /**
- * Template marketplace API routes
+ * Template marketplace & P2P share snapshot API routes
  */
 import crypto from 'crypto'
 import { Router, Request, Response } from 'express'
@@ -11,7 +11,18 @@ import { validateIdParam, isValidCategory, escapeLikePattern } from '../middlewa
 import { parseTemplateCreate } from '../utils/writeValidation'
 import { checkText } from '../services/moderation'
 import { copyIllustrationsToTemplate } from '../services/templateSnapshot'
-import type { Template, TemplateListItem, TemplateCategory } from '../../../shared/types'
+import {
+  createBoardWithCells,
+  getBoardDetail,
+  sanitizeIllustrationKey,
+} from '../services/boardService'
+import { MAX_BOARDS_PER_USER, TITLE_MAX_LEN } from '../../../shared/constants'
+import type {
+  Template,
+  TemplateListItem,
+  TemplateCategory,
+  TemplateVisibility,
+} from '../../../shared/types'
 
 const router = Router()
 
@@ -19,15 +30,22 @@ const router = Router()
 router.param('id', (req, res, next) => validateIdParam(req, res, next))
 
 // ── Validation constants ──
-const TITLE_MAX_LEN = 30
 const DAILY_PUBLISH_LIMIT = 3
 const MAX_TEMPLATES_PER_USER = 30
+const VALID_VISIBILITIES = new Set<TemplateVisibility>(['unlisted', 'public'])
+
+function isValidVisibility(value: unknown): value is TemplateVisibility {
+  return typeof value === 'string' && VALID_VISIBILITIES.has(value as TemplateVisibility)
+}
 
 // ── Helper: read cells from template_cells table ──
-function getTemplateCells(db: ReturnType<typeof getDb>, templateId: number): Array<{ position: number; title: string; image_path: string }> {
-  return db.prepare(
-    'SELECT position, title, image_path FROM template_cells WHERE template_id = ? ORDER BY position'
-  ).all(templateId) as Array<{ position: number; title: string; image_path: string }>
+function getTemplateCells(
+  db: ReturnType<typeof getDb>,
+  templateId: number,
+): Array<{ position: number; title: string; image_path: string }> {
+  return db
+    .prepare('SELECT position, title, image_path FROM template_cells WHERE template_id = ? ORDER BY position')
+    .all(templateId) as Array<{ position: number; title: string; image_path: string }>
 }
 
 // ── Helper: batch fetch preview cells ──
@@ -36,11 +54,12 @@ function getPreviewCellsBatch(db: ReturnType<typeof getDb>, templateIds: number[
   if (templateIds.length === 0) return result
 
   const placeholders = templateIds.map(() => '?').join(',')
-  const rows = db.prepare(
-    `SELECT template_id, position, title FROM template_cells WHERE template_id IN (${placeholders}) AND position < 9 ORDER BY template_id, position`
-  ).all(...templateIds) as Array<{ template_id: number; position: number; title: string }>
+  const rows = db
+    .prepare(
+      `SELECT template_id, position, title FROM template_cells WHERE template_id IN (${placeholders}) AND position < 9 ORDER BY template_id, position`,
+    )
+    .all(...templateIds) as Array<{ template_id: number; position: number; title: string }>
 
-  // Group by template_id
   const grouped = new Map<number, string[]>()
   for (const r of rows) {
     if (!grouped.has(r.template_id)) grouped.set(r.template_id, [])
@@ -48,31 +67,37 @@ function getPreviewCellsBatch(db: ReturnType<typeof getDb>, templateIds: number[
   }
 
   for (const id of templateIds) {
-    if (grouped.has(id)) {
-      result.set(id, grouped.get(id)!)
-    } else {
-      result.set(id, [])
-    }
+    result.set(id, grouped.get(id) ?? [])
   }
 
   return result
 }
 
 // ── Helper: write template_cells ──
-function saveTemplateCells(db: ReturnType<typeof getDb>, templateId: number, cells: Array<{ position: number; title: string; image_path?: string }>) {
-  const insertCell = db.prepare('INSERT INTO template_cells (template_id, position, title, image_path) VALUES (?, ?, ?, ?)')
+function saveTemplateCells(
+  db: ReturnType<typeof getDb>,
+  templateId: number,
+  cells: Array<{ position: number; title: string; image_path?: string }>,
+) {
+  const insertCell = db.prepare(
+    'INSERT INTO template_cells (template_id, position, title, image_path) VALUES (?, ?, ?, ?)',
+  )
   for (const cell of cells) {
     insertCell.run(templateId, cell.position, cell.title || '', cell.image_path || '')
   }
 }
 
 // ── Helper: check if user has favorited ──
-function getUserFavoriteSet(db: ReturnType<typeof getDb>, userId: number | undefined, templateIds: number[]): Set<number> {
+function getUserFavoriteSet(
+  db: ReturnType<typeof getDb>,
+  userId: number | undefined,
+  templateIds: number[],
+): Set<number> {
   if (!userId || templateIds.length === 0) return new Set()
   const placeholders = templateIds.map(() => '?').join(',')
-  const rows = db.prepare(
-    `SELECT template_id FROM template_favorites WHERE user_id = ? AND template_id IN (${placeholders})`
-  ).all(userId, ...templateIds) as Array<{ template_id: number }>
+  const rows = db
+    .prepare(`SELECT template_id FROM template_favorites WHERE user_id = ? AND template_id IN (${placeholders})`)
+    .all(userId, ...templateIds) as Array<{ template_id: number }>
   return new Set(rows.map((r) => r.template_id))
 }
 
@@ -82,9 +107,9 @@ function getAuthorNames(db: ReturnType<typeof getDb>, userIds: number[]): Map<nu
   if (userIds.length === 0) return map
   const unique = [...new Set(userIds)]
   const placeholders = unique.map(() => '?').join(',')
-  const rows = db.prepare(
-    `SELECT id, nickname, kind FROM users WHERE id IN (${placeholders})`
-  ).all(...unique) as Array<{ id: number; nickname: string | null; kind: string }>
+  const rows = db
+    .prepare(`SELECT id, nickname, kind FROM users WHERE id IN (${placeholders})`)
+    .all(...unique) as Array<{ id: number; nickname: string | null; kind: string }>
   for (const r of rows) {
     map.set(r.id, r.kind === 'system' ? SYSTEM_ADMIN_DISPLAY_NAME : (r.nickname || '匿名用户'))
   }
@@ -96,13 +121,15 @@ router.get('/publish-quota', authMiddleware, (req: AuthRequest, res: Response) =
   const db = getDb()
   const userId = req.user!.userId
 
-  const todayCount = db.prepare(
-    "SELECT COUNT(*) as cnt FROM templates WHERE user_id = ? AND status = 'active' AND created_at >= date('now', 'start of day')"
-  ).get(userId) as { cnt: number }
+  const todayCount = db
+    .prepare(
+      "SELECT COUNT(*) as cnt FROM templates WHERE user_id = ? AND status = 'active' AND created_at >= date('now', 'start of day')",
+    )
+    .get(userId) as { cnt: number }
 
-  const totalCount = db.prepare(
-    "SELECT COUNT(*) as cnt FROM templates WHERE user_id = ? AND status = 'active'"
-  ).get(userId) as { cnt: number }
+  const totalCount = db
+    .prepare("SELECT COUNT(*) as cnt FROM templates WHERE user_id = ? AND status = 'active'")
+    .get(userId) as { cnt: number }
 
   res.json({
     success: true,
@@ -121,27 +148,42 @@ router.get('/mine', authMiddleware, (req: AuthRequest, res: Response) => {
   const db = getDb()
   const userId = req.user!.userId
 
-  const rows = db.prepare(`
-    SELECT id, title, description, grid_size, category, is_pinned,
-           favorite_count, use_count, created_at
-    FROM templates
-    WHERE user_id = ? AND status = 'active'
-    ORDER BY created_at DESC
-  `).all(userId) as any[]
+  const rows = db
+    .prepare(`
+      SELECT id, title, description, grid_size, category, visibility, is_pinned,
+             favorite_count, use_count, created_at
+      FROM templates
+      WHERE user_id = ? AND status = 'active'
+      ORDER BY created_at DESC
+    `)
+    .all(userId) as Array<{
+    id: number
+    title: string
+    description: string
+    grid_size: number
+    category: TemplateCategory | null
+    visibility: TemplateVisibility
+    is_pinned: number
+    favorite_count: number
+    use_count: number
+    created_at: string
+  }>
 
-  const templateIds = rows.map((r: any) => r.id)
+  const templateIds = rows.map((r) => r.id)
   const previewMap = getPreviewCellsBatch(db, templateIds)
   const authorNames = getAuthorNames(db, [userId])
+  const favoriteSet = getUserFavoriteSet(db, userId, templateIds)
 
-  const templates: TemplateListItem[] = rows.map((row: any) => ({
+  const templates: TemplateListItem[] = rows.map((row) => ({
     id: row.id,
     title: row.title,
     description: row.description || undefined,
     gridSize: row.grid_size,
     category: row.category || undefined,
+    visibility: row.visibility,
     isPinned: !!row.is_pinned,
     favoriteCount: row.favorite_count,
-    isFavorite: false,
+    isFavorite: favoriteSet.has(row.id),
     authorName: authorNames.get(userId) || '匿名用户',
     useCount: row.use_count,
     previewCells: previewMap.get(row.id) || [],
@@ -151,7 +193,7 @@ router.get('/mine', authMiddleware, (req: AuthRequest, res: Response) => {
   res.json({ success: true, data: { templates, total: templates.length } })
 })
 
-// ── GET /api/templates - public list ──
+// ── GET /api/templates - public plaza list ──
 router.get('/', optionalAuth, (req: Request, res: Response) => {
   const db = getDb()
   const currentUserId = (req as AuthRequest).user?.userId
@@ -163,9 +205,9 @@ router.get('/', optionalAuth, (req: Request, res: Response) => {
   const limit = Math.min(50, Math.max(1, parseInt(req.query.limit as string) || 20))
   const offset = (page - 1) * limit
 
-  // Build WHERE clause
-  const conditions: string[] = ["t.status = 'active'"]
-  const params: any[] = []
+  // Build WHERE clause (only public & active templates appear in Plaza)
+  const conditions: string[] = ["t.status = 'active'", "t.visibility = 'public'"]
+  const params: unknown[] = []
 
   if (category) {
     conditions.push('t.category = ?')
@@ -183,11 +225,13 @@ router.get('/', optionalAuth, (req: Request, res: Response) => {
     params.push(`%${escapeLikePattern(keyword.trim())}%`)
   }
 
-  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
+  const whereClause = `WHERE ${conditions.join(' AND ')}`
 
   // Sort
   let orderBy: string
-  if (sort === 'recommend') {
+  if (sort === 'popular') {
+    orderBy = 't.is_pinned DESC, t.use_count DESC, t.created_at DESC, t.id DESC'
+  } else if (sort === 'recommend') {
     // Recommend: pinned first, then by favorites, uses, time
     orderBy = 't.is_pinned DESC, t.favorite_count DESC, t.use_count DESC, t.created_at DESC, t.id DESC'
   } else {
@@ -201,14 +245,26 @@ router.get('/', optionalAuth, (req: Request, res: Response) => {
 
   // Fetch list
   const listSql = `
-    SELECT t.id, t.user_id, t.title, t.description, t.grid_size, t.category,
+    SELECT t.id, t.user_id, t.title, t.description, t.grid_size, t.category, t.visibility,
            t.is_pinned, t.favorite_count, t.use_count, t.created_at
     FROM templates t
     ${whereClause}
     ORDER BY ${orderBy}
     LIMIT ? OFFSET ?
   `
-  const rows = db.prepare(listSql).all(...params, limit, offset) as any[]
+  const rows = db.prepare(listSql).all(...params, limit, offset) as Array<{
+    id: number
+    user_id: number
+    title: string
+    description: string
+    grid_size: number
+    category: TemplateCategory | null
+    visibility: TemplateVisibility
+    is_pinned: number
+    favorite_count: number
+    use_count: number
+    created_at: string
+  }>
 
   // Batch fetch liked set and author names
   const templateIds = rows.map((r) => r.id)
@@ -217,35 +273,34 @@ router.get('/', optionalAuth, (req: Request, res: Response) => {
   const authorNames = getAuthorNames(db, userIds)
   const previewMap = getPreviewCellsBatch(db, templateIds)
 
-  const templates: TemplateListItem[] = rows.map((row) => {
-    return {
-      id: row.id,
-      title: row.title,
-      description: row.description || undefined,
-      gridSize: row.grid_size,
-      category: row.category || undefined,
-      isPinned: !!row.is_pinned,
-      favoriteCount: row.favorite_count,
-      isFavorite: favoriteSet.has(row.id),
-      authorName: authorNames.get(row.user_id) || '匿名用户',
-      useCount: row.use_count,
-      previewCells: previewMap.get(row.id) || [],
-      createdAt: row.created_at,
-    }
-  })
+  const templates: TemplateListItem[] = rows.map((row) => ({
+    id: row.id,
+    title: row.title,
+    description: row.description || undefined,
+    gridSize: row.grid_size,
+    category: row.category || undefined,
+    visibility: row.visibility,
+    isPinned: !!row.is_pinned,
+    favoriteCount: row.favorite_count,
+    isFavorite: favoriteSet.has(row.id),
+    authorName: authorNames.get(row.user_id) || '匿名用户',
+    useCount: row.use_count,
+    previewCells: previewMap.get(row.id) || [],
+    createdAt: row.created_at,
+  }))
 
   res.json({ success: true, data: { templates, total, page, limit } })
 })
 
-// ── GET /api/templates/:id - template detail (public) ──
+// ── GET /api/templates/:id - template detail (public & unlisted when active) ──
 router.get('/:id', optionalAuth, (req: Request, res: Response) => {
   const db = getDb()
   const currentUserId = (req as AuthRequest).user?.userId
   const templateId = parseInt(req.params.id as string)
 
-  const row = db.prepare(`
-    SELECT * FROM templates WHERE id = ? AND status = 'active'
-  `).get(templateId) as any
+  const row = db
+    .prepare("SELECT * FROM templates WHERE id = ? AND status = 'active'")
+    .get(templateId) as any
 
   if (!row) {
     res.status(404).json({ success: false, error: '模板不存在' })
@@ -256,12 +311,11 @@ router.get('/:id', optionalAuth, (req: Request, res: Response) => {
   const authorNames = getAuthorNames(db, [row.user_id])
   const rawCells = getTemplateCells(db, templateId)
   const storage = getStorage()
-  const cells = rawCells.map(c => ({
+  const cells = rawCells.map((c) => ({
     position: c.position,
     title: c.title,
-    imageUrl: c.image_path
-      ? storage.getImageUrl(c.image_path)
-      : undefined,
+    illustrationPath: c.image_path || undefined,
+    imageUrl: c.image_path ? storage.getImageUrl(c.image_path) : undefined,
   }))
 
   const template: Template = {
@@ -272,6 +326,7 @@ router.get('/:id', optionalAuth, (req: Request, res: Response) => {
     gridSize: row.grid_size,
     cells,
     category: row.category || undefined,
+    visibility: row.visibility,
     isPinned: !!row.is_pinned,
     favoriteCount: row.favorite_count,
     isFavorite: favoriteSet.has(row.id),
@@ -292,12 +347,49 @@ router.post('/', authMiddleware, asyncRoute(async (req: AuthRequest, res: Respon
     res.status(400).json({ success: false, error: parsed.error })
     return
   }
+
+  // Validate visibility strictly against 'unlisted' | 'public' (default 'public')
+  const rawVisibility = (req.body as Record<string, unknown>).visibility
+  let visibility: TemplateVisibility = 'public'
+  if (rawVisibility !== undefined) {
+    if (!isValidVisibility(rawVisibility)) {
+      res.status(400).json({ success: false, error: 'visibility 必须为 unlisted 或 public' })
+      return
+    }
+    visibility = rawVisibility
+  }
+
   const { title, description, gridSize, cells, category } = parsed.value
+
+  // Validate optional UGC cells[i].illustrationPath storage keys
+  const sanitizedCells: Array<{ position: number; title: string; image_path: string }> = []
+  const legacyIllustrationWords: string[] = []
+  for (const cell of cells) {
+    let imagePath = ''
+    if (cell.illustrationPath !== undefined && cell.illustrationPath.trim() !== '') {
+      const sanitized = sanitizeIllustrationKey(cell.illustrationPath)
+      if (!sanitized) {
+        res.status(400).json({ success: false, error: '插画路径不合法' })
+        return
+      }
+      imagePath = sanitized
+    } else {
+      legacyIllustrationWords.push(cell.title)
+    }
+    sanitizedCells.push({
+      position: cell.position,
+      title: cell.title,
+      image_path: imagePath,
+    })
+  }
+
   const db = getDb()
   const userId = req.user!.userId
 
   // Total limit
-  const countRow = db.prepare("SELECT COUNT(*) as cnt FROM templates WHERE user_id = ? AND status = 'active'").get(userId) as { cnt: number }
+  const countRow = db
+    .prepare("SELECT COUNT(*) as cnt FROM templates WHERE user_id = ? AND status = 'active'")
+    .get(userId) as { cnt: number }
   if (countRow.cnt >= MAX_TEMPLATES_PER_USER) {
     res.status(400).json({ success: false, error: `最多发布 ${MAX_TEMPLATES_PER_USER} 个模板` })
     return
@@ -305,9 +397,11 @@ router.post('/', authMiddleware, asyncRoute(async (req: AuthRequest, res: Respon
 
   // Daily publish limit (skip in test environment)
   if (process.env.NODE_ENV !== 'test') {
-    const todayCount = db.prepare(
-      "SELECT COUNT(*) as cnt FROM templates WHERE user_id = ? AND status = 'active' AND created_at >= date('now', 'start of day')"
-    ).get(userId) as { cnt: number }
+    const todayCount = db
+      .prepare(
+        "SELECT COUNT(*) as cnt FROM templates WHERE user_id = ? AND status = 'active' AND created_at >= date('now', 'start of day')",
+      )
+      .get(userId) as { cnt: number }
     if (todayCount.cnt >= DAILY_PUBLISH_LIMIT) {
       res.status(400).json({ success: false, error: `每天最多发布 ${DAILY_PUBLISH_LIMIT} 个模板，明天再来吧` })
       return
@@ -315,10 +409,10 @@ router.post('/', authMiddleware, asyncRoute(async (req: AuthRequest, res: Respon
   }
 
   // category whitelist
-  const safeCategory = (category && isValidCategory(category)) ? category : 'other'
+  const safeCategory = category && isValidCategory(category) ? category : 'other'
 
   // ── Content moderation ──
-  const cellTitles = cells.map((c: any) => c.title || '').filter(Boolean)
+  const cellTitles = cells.map((c) => c.title || '').filter(Boolean)
   const textToCheck = [title.trim(), description || '', ...cellTitles].filter(Boolean).join('\n')
   const modResult = await checkText(req.user!.openid, textToCheck, 3)
   if (!modResult.pass) {
@@ -329,16 +423,15 @@ router.post('/', authMiddleware, asyncRoute(async (req: AuthRequest, res: Respon
   let templateId: number
   try {
     const createTemplate = db.transaction(() => {
-      const result = db.prepare(`
-        INSERT INTO templates (user_id, title, description, grid_size, category)
-        VALUES (?, ?, ?, ?, ?)
-      `).run(userId, title.trim(), description || '', gridSize, safeCategory)
+      const result = db
+        .prepare(`
+          INSERT INTO templates (user_id, title, description, grid_size, category, visibility)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `)
+        .run(userId, title.trim(), description || '', gridSize, safeCategory, visibility)
 
-      const id = result.lastInsertRowid as number
-
-      // Insert cells into template_cells table
-      saveTemplateCells(db, id, cells)
-
+      const id = Number(result.lastInsertRowid)
+      saveTemplateCells(db, id, sanitizedCells)
       return id
     })
     templateId = createTemplate()
@@ -350,13 +443,16 @@ router.post('/', authMiddleware, asyncRoute(async (req: AuthRequest, res: Respon
     throw err
   }
 
-  // Copy author's illustrations into template snapshot
-  await copyIllustrationsToTemplate(db, templateId, userId, cells.map(c => c.title))
+  // Copy author's legacy dictionary illustrations into cells without explicit illustrationPath
+  if (legacyIllustrationWords.length > 0) {
+    await copyIllustrationsToTemplate(db, templateId, userId, legacyIllustrationWords)
+  }
 
   // Fetch and return
   const row = db.prepare('SELECT * FROM templates WHERE id = ?').get(templateId) as any
   const savedCells = getTemplateCells(db, templateId)
   const storage = getStorage()
+  const authorNames = getAuthorNames(db, [userId])
 
   const template: Template = {
     id: row.id,
@@ -364,18 +460,18 @@ router.post('/', authMiddleware, asyncRoute(async (req: AuthRequest, res: Respon
     title: row.title,
     description: row.description || undefined,
     gridSize: row.grid_size,
-    cells: savedCells.map(c => ({
+    cells: savedCells.map((c) => ({
       position: c.position,
       title: c.title,
-      imageUrl: c.image_path
-        ? storage.getImageUrl(c.image_path)
-        : undefined,
+      illustrationPath: c.image_path || undefined,
+      imageUrl: c.image_path ? storage.getImageUrl(c.image_path) : undefined,
     })),
     category: row.category || undefined,
+    visibility: row.visibility,
     isPinned: false,
     favoriteCount: 0,
     isFavorite: false,
-    authorName: '匿名用户',
+    authorName: authorNames.get(userId) || '匿名用户',
     useCount: 0,
     status: row.status,
     createdAt: row.created_at,
@@ -391,21 +487,19 @@ router.post('/:id/favorite', authMiddleware, (req: AuthRequest, res: Response) =
   const userId = req.user!.userId
   const templateId = parseInt(req.params.id as string)
 
-  // Check template exists
-  const template = db.prepare(
-    "SELECT id FROM templates WHERE id = ? AND status = 'active'"
-  ).get(templateId) as any
+  const template = db
+    .prepare("SELECT id FROM templates WHERE id = ? AND status = 'active'")
+    .get(templateId) as { id: number } | undefined
 
   if (!template) {
     res.status(404).json({ success: false, error: '模板不存在' })
     return
   }
 
-  // Toggle like in a transaction to keep favorite_count consistent
   const toggleFavorite = db.transaction(() => {
-    const existing = db.prepare(
-      'SELECT id FROM template_favorites WHERE user_id = ? AND template_id = ?'
-    ).get(userId, templateId) as any
+    const existing = db
+      .prepare('SELECT id FROM template_favorites WHERE user_id = ? AND template_id = ?')
+      .get(userId, templateId) as { id: number } | undefined
 
     let favorite: boolean
     if (existing) {
@@ -418,7 +512,9 @@ router.post('/:id/favorite', authMiddleware, (req: AuthRequest, res: Response) =
       favorite = true
     }
 
-    const updated = db.prepare('SELECT favorite_count FROM templates WHERE id = ?').get(templateId) as { favorite_count: number }
+    const updated = db
+      .prepare('SELECT favorite_count FROM templates WHERE id = ?')
+      .get(templateId) as { favorite_count: number }
     return { favorite, favoriteCount: updated.favorite_count }
   })
 
@@ -443,16 +539,18 @@ router.post('/:id/use', authMiddleware, asyncRoute(async (req: AuthRequest, res:
   const templateId = parseInt(req.params.id as string)
 
   // Board count limit
-  const boardCount = db.prepare('SELECT COUNT(*) as cnt FROM boards WHERE user_id = ?').get(userId) as { cnt: number }
-  if (boardCount.cnt >= 50) {
-    res.status(400).json({ success: false, error: '最多创建 50 个 Bingo 卡' })
+  const boardCount = db
+    .prepare('SELECT COUNT(*) as cnt FROM boards WHERE user_id = ?')
+    .get(userId) as { cnt: number }
+  if (boardCount.cnt >= MAX_BOARDS_PER_USER) {
+    res.status(400).json({ success: false, error: `最多创建 ${MAX_BOARDS_PER_USER} 个 Bingo 卡` })
     return
   }
 
-  // Get template
-  const template = db.prepare(`
-    SELECT * FROM templates WHERE id = ? AND status = 'active'
-  `).get(templateId) as any
+  // Get template (active public or unlisted)
+  const template = db
+    .prepare("SELECT * FROM templates WHERE id = ? AND status = 'active'")
+    .get(templateId) as { id: number; title: string; grid_size: number } | undefined
 
   if (!template) {
     res.status(404).json({ success: false, error: '模板不存在' })
@@ -474,44 +572,35 @@ router.post('/:id/use', authMiddleware, asyncRoute(async (req: AuthRequest, res:
     if (trimmedTitle) boardTitle = trimmedTitle
   }
 
-  // Wrap deactivate + create board + create cells + increment use_count in transaction
-  const insertCell = db.prepare(`
-    INSERT INTO cells (board_id, position, title, illustration_path, completed)
-    VALUES (?, ?, ?, ?, 0)
-  `)
-
-  const useTemplate = db.transaction(() => {
-    // Deactivate user's current boards
-    db.prepare('UPDATE boards SET is_active = 0 WHERE user_id = ?').run(userId)
-
-    // Create new board
-    const boardResult = db.prepare(`
-      INSERT INTO boards (user_id, title, grid_size, theme, is_active)
-      VALUES (?, ?, ?, 'mono', 1)
-    `).run(userId, boardTitle, template.grid_size)
-
-    const boardId = boardResult.lastInsertRowid as number
-
-    // Create cells with template illustrations
-    for (const cell of cells) {
-      insertCell.run(boardId, cell.position, cell.title, cell.image_path || '')
-    }
-
-    // Increment use_count only if this user hasn't used this template before
-    const alreadyUsed = db.prepare(
-      'SELECT 1 FROM template_uses WHERE user_id = ? AND template_id = ?'
-    ).get(userId, templateId)
-    if (!alreadyUsed) {
-      db.prepare('INSERT INTO template_uses (user_id, template_id) VALUES (?, ?)').run(userId, templateId)
-      db.prepare('UPDATE templates SET use_count = use_count + 1 WHERE id = ?').run(templateId)
-    }
-
-    return boardId
-  })
-
   let boardId: number
   try {
-    boardId = useTemplate()
+    boardId = createBoardWithCells(
+      {
+        userId,
+        title: boardTitle,
+        gridSize: template.grid_size,
+        theme: 'mono',
+        isActive: true,
+        deactivateExisting: true,
+        sourceTemplateId: templateId,
+        cells: cells.map((cell) => ({
+          position: cell.position,
+          title: cell.title,
+          illustrationPath: cell.image_path || '',
+          completed: false,
+        })),
+        onCreatedInTx: (_newBoardId, txDb) => {
+          const alreadyUsed = txDb
+            .prepare('SELECT 1 FROM template_uses WHERE user_id = ? AND template_id = ?')
+            .get(userId, templateId)
+          if (!alreadyUsed) {
+            txDb.prepare('INSERT INTO template_uses (user_id, template_id) VALUES (?, ?)').run(userId, templateId)
+            txDb.prepare('UPDATE templates SET use_count = use_count + 1 WHERE id = ?').run(templateId)
+          }
+        },
+      },
+      db,
+    )
   } catch (err: any) {
     if (err?.code === 'SQLITE_CONSTRAINT_FOREIGNKEY') {
       res.status(401).json({ success: false, error: '用户不存在，请重新登录' })
@@ -521,7 +610,7 @@ router.post('/:id/use', authMiddleware, asyncRoute(async (req: AuthRequest, res:
   }
 
   // Copy template illustrations to user's illustrations table (skip if user already has one)
-  const cellsWithImages = cells.filter(c => c.image_path && c.title)
+  const cellsWithImages = cells.filter((c) => c.image_path && c.title)
   if (cellsWithImages.length > 0) {
     const storage = getStorage()
     const existingIllust = db.prepare('SELECT 1 FROM illustrations WHERE word = ? AND user_id = ?')
@@ -539,38 +628,8 @@ router.post('/:id/use', authMiddleware, asyncRoute(async (req: AuthRequest, res:
     }
   }
 
-  // Fetch board with cells
-  const board = db.prepare('SELECT * FROM boards WHERE id = ?').get(boardId) as any
-  const boardCells = db.prepare('SELECT * FROM cells WHERE board_id = ? ORDER BY position').all(boardId) as any[]
-  const storage = getStorage()
-
-  res.status(201).json({
-    success: true,
-    data: {
-      id: board.id,
-      userId: board.user_id,
-      title: board.title,
-      gridSize: board.grid_size,
-      theme: board.theme,
-      isActive: !!board.is_active,
-      createdAt: board.created_at,
-      updatedAt: board.updated_at,
-      cells: boardCells.map((c: any) => ({
-        position: c.position,
-        title: c.title,
-        imageName: c.image_name,
-        imageUrl: c.image_name
-          ? storage.getImageUrl(c.image_name)
-          : undefined,
-        illustrationPath: c.illustration_path || undefined,
-        illustrationUrl: c.illustration_path
-          ? storage.getImageUrl(c.illustration_path)
-          : undefined,
-        completed: !!c.completed,
-        completedAt: c.completed_at,
-      })),
-    },
-  })
+  const detail = getBoardDetail(boardId, db)!
+  res.status(201).json({ success: true, data: detail })
 }))
 
 // ── DELETE /api/templates/:id - delete own template (auth required) ──
@@ -579,8 +638,9 @@ router.delete('/:id', authMiddleware, (req: AuthRequest, res: Response) => {
   const userId = req.user!.userId
   const templateId = parseInt(req.params.id as string)
 
-  // Check ownership
-  const template = db.prepare('SELECT * FROM templates WHERE id = ?').get(templateId) as any
+  const template = db.prepare('SELECT * FROM templates WHERE id = ?').get(templateId) as
+    | { id: number; user_id: number }
+    | undefined
 
   if (!template) {
     res.status(404).json({ success: false, error: '模板不存在' })
@@ -592,7 +652,6 @@ router.delete('/:id', authMiddleware, (req: AuthRequest, res: Response) => {
     return
   }
 
-  // Soft delete (template_cells retained for data integrity, cleaned up if needed)
   db.prepare("UPDATE templates SET status = 'deleted', updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(templateId)
 
   res.json({ success: true })

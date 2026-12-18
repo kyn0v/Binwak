@@ -1,6 +1,10 @@
 import { describe, it, expect, vi } from 'vitest'
+import fs from 'node:fs/promises'
+import path from 'node:path'
 import request from 'supertest'
 import { createApp } from '../src/app'
+import { config } from '../src/config'
+import { getDb } from '../src/db/database'
 import { createTestUser, authHeader } from './helpers'
 
 vi.mock('../src/services/moderation', () => ({
@@ -446,6 +450,212 @@ describe('Boards API', () => {
         .send({ cells: [{ position: 1.5, title: 'x' }] })
       expect(nonInteger.status).toBe(400)
     })
+
+    it('persists trimmed note and locationName and validates their limits', async () => {
+      const { token } = createTestUser()
+      const created = await request(app)
+        .post('/api/boards')
+        .set('Authorization', authHeader(token))
+        .send({ gridSize: 3 })
+      const boardId = created.body.data.id
+
+      const res = await request(app)
+        .put(`/api/boards/${boardId}/cells`)
+        .set('Authorization', authHeader(token))
+        .send({
+          cells: [
+            {
+              position: 0,
+              title: '咖啡店',
+              note: '  拿铁超好喝  ',
+              locationName: '  安福路 188 号  ',
+              completed: true,
+            },
+          ],
+        })
+
+      expect(res.status).toBe(200)
+      expect(res.body.data[0].note).toBe('拿铁超好喝')
+      expect(res.body.data[0].locationName).toBe('安福路 188 号')
+      expect(res.body.data[0].completed).toBe(true)
+      expect(res.body.data[0].completedAt).toBeTruthy()
+
+      // Reject note > 200 chars
+      const tooLongNote = await request(app)
+        .put(`/api/boards/${boardId}/cells`)
+        .set('Authorization', authHeader(token))
+        .send({ cells: [{ position: 0, title: '咖啡店', note: 'n'.repeat(201) }] })
+      expect(tooLongNote.status).toBe(400)
+
+      // Reject locationName > 60 chars
+      const tooLongLoc = await request(app)
+        .put(`/api/boards/${boardId}/cells`)
+        .set('Authorization', authHeader(token))
+        .send({ cells: [{ position: 0, title: '咖啡店', locationName: 'l'.repeat(61) }] })
+      expect(tooLongLoc.status).toBe(400)
+
+      // Preserves existing note and locationName when omitted on subsequent update
+      const keepRes = await request(app)
+        .put(`/api/boards/${boardId}/cells`)
+        .set('Authorization', authHeader(token))
+        .send({ cells: [{ position: 0, title: '咖啡店' }] })
+      expect(keepRes.status).toBe(200)
+      expect(keepRes.body.data[0].note).toBe('拿铁超好喝')
+      expect(keepRes.body.data[0].locationName).toBe('安福路 188 号')
+    })
+
+    it('sets completedAt when toggling false->true and clears it on true->false', async () => {
+      const { token } = createTestUser()
+      const created = await request(app)
+        .post('/api/boards')
+        .set('Authorization', authHeader(token))
+        .send({ gridSize: 3 })
+      const boardId = created.body.data.id
+
+      expect(created.body.data.cells[0].completed).toBe(false)
+      expect(created.body.data.cells[0].completedAt).toBeUndefined()
+
+      // Toggle false -> true
+      const onRes = await request(app)
+        .put(`/api/boards/${boardId}/cells`)
+        .set('Authorization', authHeader(token))
+        .send({ cells: [{ position: 0, title: '咖啡店', completed: true }] })
+      expect(onRes.status).toBe(200)
+      expect(onRes.body.data[0].completed).toBe(true)
+      const firstCompletedAt = onRes.body.data[0].completedAt
+      expect(firstCompletedAt).toBeTruthy()
+
+      // Keeping completed=true preserves existing completedAt
+      const stayRes = await request(app)
+        .put(`/api/boards/${boardId}/cells`)
+        .set('Authorization', authHeader(token))
+        .send({ cells: [{ position: 0, title: '咖啡店', note: '补充笔记', completed: true }] })
+      expect(stayRes.status).toBe(200)
+      expect(stayRes.body.data[0].completedAt).toBe(firstCompletedAt)
+
+      // Toggle true -> false clears completedAt
+      const offRes = await request(app)
+        .put(`/api/boards/${boardId}/cells`)
+        .set('Authorization', authHeader(token))
+        .send({ cells: [{ position: 0, title: '咖啡店', completed: false }] })
+      expect(offRes.status).toBe(200)
+      expect(offRes.body.data[0].completed).toBe(false)
+      expect(offRes.body.data[0].completedAt).toBeUndefined()
+    })
+
+    it('clearPhoto clears photo, uncompletes cell, clears completedAt, and deletes unreferenced file', async () => {
+      const { token, userId } = createTestUser()
+      const created = await request(app)
+        .post('/api/boards')
+        .set('Authorization', authHeader(token))
+        .send({ gridSize: 3 })
+      const boardId = created.body.data.id
+
+      const photoKey = `photos/u${userId}/b${boardId}/clear-photo-test.jpg`
+      const photoFullPath = path.join(config.storage.localDir, photoKey)
+      await fs.mkdir(path.dirname(photoFullPath), { recursive: true })
+      await fs.writeFile(photoFullPath, 'fake-photo-bytes')
+
+      getDb()
+        .prepare("UPDATE cells SET image_name = ?, completed = 1, completed_at = '2026-01-01 10:00:00' WHERE board_id = ? AND position = 0")
+        .run(photoKey, boardId)
+
+      const res = await request(app)
+        .put(`/api/boards/${boardId}/cells`)
+        .set('Authorization', authHeader(token))
+        .send({ cells: [{ position: 0, title: '咖啡店', clearPhoto: true }] })
+
+      expect(res.status).toBe(200)
+      expect(res.body.data[0].imageName).toBe('')
+      expect(res.body.data[0].imageUrl).toBeUndefined()
+      expect(res.body.data[0].completed).toBe(false)
+      expect(res.body.data[0].completedAt).toBeUndefined()
+
+      await expect(fs.access(photoFullPath)).rejects.toThrow()
+    })
+  })
+
+  // ── DELETE /api/boards/:id/cells/:position/photo ──
+  describe('DELETE /api/boards/:id/cells/:position/photo', () => {
+    it('removes cell photo, resets completion state, deletes unreferenced file, and returns cells', async () => {
+      const { token, userId } = createTestUser()
+      const created = await request(app)
+        .post('/api/boards')
+        .set('Authorization', authHeader(token))
+        .send({ gridSize: 3 })
+      const boardId = created.body.data.id
+
+      const photoKey = `photos/u${userId}/b${boardId}/delete-endpoint-test.jpg`
+      const photoFullPath = path.join(config.storage.localDir, photoKey)
+      await fs.mkdir(path.dirname(photoFullPath), { recursive: true })
+      await fs.writeFile(photoFullPath, 'photo-bytes')
+
+      getDb()
+        .prepare("UPDATE cells SET image_name = ?, completed = 1, completed_at = '2026-02-01 12:00:00', note = '留存笔记' WHERE board_id = ? AND position = 2")
+        .run(photoKey, boardId)
+
+      const res = await request(app)
+        .delete(`/api/boards/${boardId}/cells/2/photo`)
+        .set('Authorization', authHeader(token))
+
+      expect(res.status).toBe(200)
+      expect(res.body.success).toBe(true)
+      expect(res.body.data.cells).toHaveLength(9)
+      expect(res.body.data.cells[2].imageName).toBe('')
+      expect(res.body.data.cells[2].imageUrl).toBeUndefined()
+      expect(res.body.data.cells[2].completed).toBe(false)
+      expect(res.body.data.cells[2].completedAt).toBeUndefined()
+      expect(res.body.data.cells[2].note).toBe('留存笔记')
+
+      await expect(fs.access(photoFullPath)).rejects.toThrow()
+    })
+
+    it('rejects out-of-bounds or invalid positions and enforces board ownership', async () => {
+      const owner = createTestUser('photo-owner')
+      const other = createTestUser('photo-other')
+      const created = await request(app)
+        .post('/api/boards')
+        .set('Authorization', authHeader(owner.token))
+        .send({ gridSize: 3 })
+      const boardId = created.body.data.id
+
+      const badPos = await request(app)
+        .delete(`/api/boards/${boardId}/cells/abc/photo`)
+        .set('Authorization', authHeader(owner.token))
+      expect(badPos.status).toBe(400)
+
+      const outOfRange = await request(app)
+        .delete(`/api/boards/${boardId}/cells/9/photo`)
+        .set('Authorization', authHeader(owner.token))
+      expect(outOfRange.status).toBe(400)
+
+      const wrongOwner = await request(app)
+        .delete(`/api/boards/${boardId}/cells/0/photo`)
+        .set('Authorization', authHeader(other.token))
+      expect(wrongOwner.status).toBe(404)
+    })
+  })
+
+  // ── POST /api/boards/:id/clone ──
+  describe('POST /api/boards/:id/clone', () => {
+    it('safely truncates default clone title when source title is 30 characters', async () => {
+      const { token } = createTestUser()
+      const maxLenTitle = '城'.repeat(30)
+      const created = await request(app)
+        .post('/api/boards')
+        .set('Authorization', authHeader(token))
+        .send({ title: maxLenTitle, gridSize: 3 })
+      expect(created.status).toBe(201)
+
+      const cloneRes = await request(app)
+        .post(`/api/boards/${created.body.data.id}/clone`)
+        .set('Authorization', authHeader(token))
+        .send({})
+
+      expect(cloneRes.status).toBe(201)
+      expect(cloneRes.body.data.title).toBe(`${'城'.repeat(28)}_1`)
+      expect(cloneRes.body.data.title.length).toBeLessThanOrEqual(30)
+    })
   })
 
   // ── Input validation ──
@@ -574,6 +784,38 @@ describe('Boards API', () => {
         .send({ publishedTemplateId: 99999 })
 
       expect(res.status).toBe(400)
+    })
+
+    it('rejects associating another user\'s template or invalid templateId', async () => {
+      const owner = createTestUser('publish-owner')
+      const other = createTestUser('publish-other')
+
+      const boardRes = await request(app)
+        .post('/api/boards')
+        .set('Authorization', authHeader(owner.token))
+        .send({ gridSize: 3 })
+
+      const otherTplRes = await request(app)
+        .post('/api/templates')
+        .set('Authorization', authHeader(other.token))
+        .send({
+          title: '别人的模板',
+          gridSize: 3,
+          cells: Array.from({ length: 9 }, (_, j) => ({ position: j, title: `格${j}` })),
+        })
+      expect(otherTplRes.status).toBe(201)
+
+      const crossUserRes = await request(app)
+        .patch(`/api/boards/${boardRes.body.data.id}/publish`)
+        .set('Authorization', authHeader(owner.token))
+        .send({ publishedTemplateId: otherTplRes.body.data.id })
+      expect(crossUserRes.status).toBe(400)
+
+      const invalidIdRes = await request(app)
+        .patch(`/api/boards/${boardRes.body.data.id}/publish`)
+        .set('Authorization', authHeader(owner.token))
+        .send({ publishedTemplateId: -5 })
+      expect(invalidIdRes.status).toBe(400)
     })
 
     it('returns 404 for non-existent board', async () => {

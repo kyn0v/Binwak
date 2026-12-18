@@ -5,26 +5,76 @@ dotenv.config()
 
 const serverRoot = process.cwd()
 
+const FORBIDDEN_JWT_SECRETS = new Set([
+  'change-me-to-a-random-secret',
+  'change-me-to-another-random-secret',
+  'dev-secret-change-me',
+  'dev-refresh-secret-change-me',
+])
+
+export function parsePort(raw: string | undefined): number {
+  const normalized = raw === undefined || raw === '' ? '3000' : raw.trim()
+  if (!/^\d+$/.test(normalized)) {
+    throw new Error(`FATAL: Invalid PORT "${raw}". Must be an integer between 1 and 65535.`)
+  }
+  const port = Number(normalized)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`FATAL: Invalid PORT "${raw}". Must be an integer between 1 and 65535.`)
+  }
+  return port
+}
+
+export function resolveJwtSecret(
+  envName: 'JWT_SECRET' | 'JWT_REFRESH_SECRET',
+  raw: string | undefined,
+  nodeEnv: string,
+  devFallback: string,
+): string {
+  const trimmed = raw?.trim()
+  if (nodeEnv === 'production') {
+    if (!trimmed) {
+      throw new Error(`FATAL: ${envName} must be set in production`)
+    }
+    if (FORBIDDEN_JWT_SECRETS.has(trimmed)) {
+      throw new Error(`FATAL: ${envName} must not use a placeholder value in production`)
+    }
+    return trimmed
+  }
+  return trimmed || devFallback
+}
+
+const nodeEnv = process.env.NODE_ENV || 'development'
+
+const storageConfig = {
+  // 'local' | 'oss'
+  driver: (process.env.STORAGE_DRIVER || 'local') as 'local' | 'oss',
+
+  localDir: path.resolve(serverRoot, 'uploads'),
+
+  // OSS config (required when driver = 'oss')
+  oss: {
+    region: process.env.OSS_REGION || '',
+    bucket: process.env.OSS_BUCKET || '',
+    accessKeyId: process.env.OSS_ACCESS_KEY_ID || '',
+    accessKeySecret: process.env.OSS_ACCESS_KEY_SECRET || '',
+    cdnDomain: process.env.OSS_CDN_DOMAIN || '',
+    prefix: process.env.OSS_PREFIX || 'uploads/',
+  },
+}
+
 export const config = {
-  port: parseInt(process.env.PORT || '3000', 10),
-  nodeEnv: process.env.NODE_ENV || 'development',
+  port: parsePort(process.env.PORT),
+  nodeEnv,
 
   jwt: {
-    secret: (() => {
-      const s = process.env.JWT_SECRET
-      if (!s && process.env.NODE_ENV === 'production') {
-        throw new Error('FATAL: JWT_SECRET must be set in production')
-      }
-      return s || 'dev-secret-change-me'
-    })(),
+    secret: resolveJwtSecret('JWT_SECRET', process.env.JWT_SECRET, nodeEnv, 'dev-secret-change-me'),
     expiresIn: process.env.JWT_EXPIRES_IN || '2h',
-    refreshSecret: (() => {
-      const s = process.env.JWT_REFRESH_SECRET
-      if (!s && process.env.NODE_ENV === 'production') {
-        throw new Error('FATAL: JWT_REFRESH_SECRET must be set in production')
-      }
-      return s || 'dev-refresh-secret-change-me'
-    })(),
+    refreshSecret: resolveJwtSecret(
+      'JWT_REFRESH_SECRET',
+      process.env.JWT_REFRESH_SECRET,
+      nodeEnv,
+      'dev-refresh-secret-change-me',
+    ),
     refreshExpiresIn: process.env.JWT_REFRESH_EXPIRES_IN || '30d',
   },
 
@@ -34,29 +84,19 @@ export const config = {
   },
 
   // Storage configuration
-  storage: {
-    // 'local' | 'oss'
-    driver: (process.env.STORAGE_DRIVER || 'local') as 'local' | 'oss',
-
-    localDir: path.resolve(serverRoot, 'uploads'),
-
-    // OSS config (required when driver = 'oss')
-    oss: {
-      region: process.env.OSS_REGION || '',
-      bucket: process.env.OSS_BUCKET || '',
-      accessKeyId: process.env.OSS_ACCESS_KEY_ID || '',
-      accessKeySecret: process.env.OSS_ACCESS_KEY_SECRET || '',
-      cdnDomain: process.env.OSS_CDN_DOMAIN || '',
-      prefix: process.env.OSS_PREFIX || 'uploads/',
-    },
-  },
+  storage: storageConfig,
 
   github: {
     token: process.env.GH_ISSUES_TOKEN || '',
     repo: process.env.GH_ISSUES_REPO || '',
   },
 
-  uploadDir: path.resolve(serverRoot, 'uploads'),
+  get uploadDir(): string {
+    return storageConfig.localDir
+  },
+  set uploadDir(dir: string) {
+    storageConfig.localDir = dir
+  },
 
   // Database file. Honours DB_PATH so local testing can point at a throwaway
   // location — set DB_PATH=:memory: to get a fresh, empty database on every

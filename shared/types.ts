@@ -2,34 +2,10 @@
 // Binwak — shared types (client + server)
 // ============================================
 
+import type { TEMPLATE_CATEGORIES } from './constants'
+
 // ---------- Defaults ----------
-export const DEFAULT_WORDS = [
-  '好运来',
-  '路边野餐',
-  '追风筝的人',
-  '热气腾腾',
-  '涂鸦',
-  '倒影',
-  '湿漉漉',
-  '对称美',
-  '以旧换新',
-  '悄悄话',
-  '单车骑行',
-  '野花',
-  'Hello World',
-  '豆腐料理',
-  '手工艺品',
-  '日落',
-  '看展',
-  '水落石出',
-  '老电影',
-  '鸭听雷',
-  '转角遇到',
-  '老字号',
-  '吃苦',
-  '半价优惠',
-  '大丈夫',
-]
+export { DEFAULT_WORDS } from './constants'
 
 // ---------- User ----------
 export interface User {
@@ -44,6 +20,7 @@ export interface User {
 export interface Board {
   id: number
   userId: number
+  sourceTemplateId?: number | null
   title: string
   gridSize: number // 3 | 4 | 5 | 6
   theme: string // mono
@@ -52,6 +29,7 @@ export interface Board {
   publishedTemplateId?: number | null
   completedCount?: number
   totalCount?: number
+  imageCount?: number
   createdAt: string
   updatedAt: string
 }
@@ -65,6 +43,8 @@ export interface Cell {
   illustrationUrl?: string // illustration accessible URL
   completed: boolean
   completedAt?: string
+  note?: string
+  locationName?: string
 }
 
 export interface BoardDetail extends Board {
@@ -130,7 +110,15 @@ export interface UpdateBoardRequest {
 
 // PUT /api/boards/:id/cells
 export interface UpdateCellsRequest {
-  cells: { position: number; title: string; illustrationPath?: string; completed?: boolean }[]
+  cells: {
+    position: number
+    title: string
+    illustrationPath?: string
+    completed?: boolean
+    note?: string
+    locationName?: string
+    clearPhoto?: boolean
+  }[]
 }
 
 // POST /api/wordbank/batch
@@ -144,6 +132,12 @@ export interface UploadResponse {
   url: string
 }
 
+// POST /api/upload/illustration
+export interface UploadIllustrationResponse {
+  illustrationPath: string
+  illustrationUrl: string
+}
+
 // Generic API response wrapper
 export interface ApiResponse<T = unknown> {
   success: boolean
@@ -152,7 +146,8 @@ export interface ApiResponse<T = unknown> {
 }
 
 // ---------- Template plaza ----------
-export type TemplateCategory = 'creative' | 'nicetry'
+export type TemplateCategory = (typeof TEMPLATE_CATEGORIES)[number]
+export type TemplateVisibility = 'unlisted' | 'public'
 
 export interface Template {
   id: number
@@ -161,8 +156,9 @@ export interface Template {
   description?: string
   /** Grid edge length (3-6), total cells = gridSize² */
   gridSize: number
-  cells: Array<{ position: number; title: string; imageUrl?: string }>
+  cells: Array<{ position: number; title: string; imageUrl?: string; illustrationPath?: string }>
   category?: TemplateCategory
+  visibility?: TemplateVisibility
   isPinned: boolean
   favoriteCount: number
   isFavorite: boolean
@@ -179,6 +175,7 @@ export interface TemplateListItem {
   description?: string
   gridSize: number
   category?: TemplateCategory
+  visibility?: TemplateVisibility
   isPinned: boolean
   favoriteCount: number
   isFavorite: boolean
@@ -192,10 +189,11 @@ export interface TemplateListItem {
 export interface CreateTemplateRequest {
   title: string
   description?: string
-  /** Grid edge length (3-7), cells array must have gridSize² elements */
+  /** Grid edge length (3-6), cells array must have gridSize² elements */
   gridSize: number
-  cells: Array<{ position: number; title: string; imageUrl?: string }>
+  cells: Array<{ position: number; title: string; imageUrl?: string; illustrationPath?: string }>
   category?: TemplateCategory
+  visibility?: TemplateVisibility
 }
 
 // PUT /api/templates/:id
@@ -214,6 +212,31 @@ export interface TemplateListQuery {
   sort?: 'popular' | 'newest'
   page?: number
   limit?: number
+}
+
+export interface TemplateListParams {
+  category?: TemplateCategory
+  favorite?: boolean
+  keyword?: string
+  sort?: 'recommend' | 'popular' | 'newest'
+  page?: number
+  limit?: number
+}
+
+export interface TemplateListResponse {
+  templates: TemplateListItem[]
+  total: number
+  page: number
+  limit: number
+}
+
+// GET /api/templates/publish-quota
+export interface PublishQuotaResponse {
+  dailyLimit: number
+  dailyUsed: number
+  dailyRemaining: number
+  totalLimit: number
+  totalUsed: number
 }
 
 // ---------- User feedback (via GitHub Issues) ----------
