@@ -10,50 +10,89 @@ declare const program: any
 // `wx` is available inside program.evaluate() (runs in the mp runtime).
 declare const wx: any
 
+import { ENABLE_PLAZA } from '../../src/config/features'
 import type { TemplateListItem } from '../../../shared/types'
 
 const ONBOARDED_KEY = 'binwak-onboarded'
 
+export const FIXTURE_BOARD_TITLE = '测试卡片'
+export const FIXTURE_GRID_SIZE = 4
+
+export interface TabIndexMap {
+  readonly index: number
+  readonly plaza?: number
+  readonly profile: number
+}
+
 /**
- * Deterministic local data for visual-regression runs.
+ * Bottom tab bar indices synchronized with `ENABLE_PLAZA` in `src/config/features.ts`.
+ *
+ * V2 default (`ENABLE_PLAZA = false`): 2 tabs (`index: 0`, `profile: 1`).
+ * Plaza enabled (`ENABLE_PLAZA = true`): 3 tabs (`index: 0`, `plaza: 1`, `profile: 2`).
+ */
+export const TAB_INDEX: TabIndexMap = ENABLE_PLAZA
+  ? { index: 0, plaza: 1, profile: 2 }
+  : { index: 0, profile: 1 }
+
+/**
+ * Deterministic V2 local cache data for visual-regression and interaction runs.
  *
  * Visual snapshots must be reproducible, but the live app pulls dynamic data
- * (date-based board title, random nickname, remote board contents). We seed a
- * fixed dataset into local storage so the home/profile pages render the same
- * pixels every run. This is a test-only fixture written via storage — it never
- * touches production code. When the silent login fails in the test runtime the
- * app stays offline and keeps these local values instead of overwriting them
- * from the server.
+ * (remote board contents, nickname, auth state). We clear auth/outbox keys and
+ * seed a fixed `AccountReadCache` under `binwak-v2-cache/guest` so `appStore`
+ * hydrates the exact same board and cells on every run when offline.
  */
 export async function seedFixtures(): Promise<void> {
-  await program.evaluate(() => {
+  await program.evaluate((boardTitle: string, gridSize: number) => {
     try {
-      const GRID = 4
+      const nowIso = '2026-06-01T00:00:00.000Z'
       const titles = [
         '瀑布', '搭档', '作画', '口罩',
         '古代人', '谐音梗', '厉害折扣', '花束',
         '跑者', '落单耳机', '摆拍', '野猫对视',
         'Nice Try', '球体', '一饮而尽', '好快的车',
       ]
-      const cells = titles.map((title, i) => ({
-        id: i,
+      const cells = titles.map((title, position) => ({
+        position,
         title,
-        completed: i % 3 === 0, // a fixed, reproducible completion pattern
+        illustrationPath: '',
+        imageName: '',
+        completed: position % 3 === 0,
+        note: '',
+        locationName: '',
         // Mock a photo in the first cell so the board exercises the image-cell
         // render path. /static/logo.png is bundled, so it renders offline and
         // produces reproducible pixels (unlike a remote upload URL).
-        ...(i === 0 ? { imagePath: '/static/logo.png' } : {}),
+        ...(position === 0 ? { imageUrl: '/static/logo.png' } : {}),
       }))
+      const readCache = {
+        version: 2,
+        activeBoardId: 1,
+        boards: {
+          '1': {
+            id: 1,
+            sourceTemplateId: null,
+            title: boardTitle,
+            gridSize,
+            theme: 'mono',
+            isFavorite: false,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            cells,
+          },
+        },
+        updatedAt: nowIso,
+      }
+      wx.removeStorageSync('binwak-auth-token')
+      wx.removeStorageSync('binwak-auth-refresh-token')
+      wx.removeStorageSync('binwak-v2-outbox/guest')
       wx.setStorageSync('binwak-onboarded', 'true')
-      wx.setStorageSync('binwak-bingo-grid-size', GRID)
-      // safeStorage stores values as-is (uni serializes objects natively), so
-      // write the object directly — JSON.stringify would make loadState skip it.
-      wx.setStorageSync('binwak-bingo-state', { cells, hasBingo: false, gridSize: GRID })
-      wx.setStorageSync('binwak-board-title', '测试卡片')
+      wx.setStorageSync('binwak-v2-cache/guest', readCache)
       wx.setStorageSync('binwak-nickname', '测试用户')
-      wx.setStorageSync('binwak-bingo-theme', 'default')
-    } catch (e) {}
-  })
+      wx.setStorageSync('binwak-bingo-theme', 'mono')
+      wx.setStorageSync('binwak-polaroid-show-badge', true)
+    } catch {}
+  }, FIXTURE_BOARD_TITLE, FIXTURE_GRID_SIZE)
 }
 
 /**
@@ -76,7 +115,7 @@ export async function gotoMain(): Promise<any> {
 
 /**
  * Switch the bottom tab by tapping the real TabBar item.
- * idx: 0 = 挑战(home), 1 = 广场(plaza), 2 = 我的(profile).
+ * Use `TAB_INDEX` (`index`, optional `plaza`, `profile`) instead of hardcoded indices.
  */
 export async function switchTab(page: any, idx: number): Promise<void> {
   const items = await page.$$('.tab-item')
@@ -86,39 +125,60 @@ export async function switchTab(page: any, idx: number): Promise<void> {
 }
 
 /**
- * Seed a board that is one cell short of a Bingo line, so completing the last
- * cell of the first row triggers the celebration.
+ * Seed a V2 board that is one cell short of a Bingo line, so completing cell 3
+ * (last cell of the first row) via CellCheckinModal triggers BingoCelebration.
  *
- * Row 0 has cells 0,1,2 completed and cell 3 NOT completed. loadState() records
- * the current (zero) line count as "already seen", so newly completing cell 3
- * forms a fresh line and fires showBingo. Tapping is driven through a mocked
- * showActionSheet (see mockActionSheet) since real completion goes via a native
- * ActionSheet.
+ * Row 0 has positions 0, 1, 2 completed and position 3 incomplete (`bingoLines = 0`),
+ * so completing cell 3 increments `bingoLines` from 0 → 1 and opens `.bingo-overlay`.
  */
 export async function seedBingoReadyBoard(): Promise<void> {
-  await program.evaluate(() => {
+  await program.evaluate((boardTitle: string, gridSize: number) => {
     try {
-      const GRID = 4
+      const nowIso = '2026-06-01T00:00:00.000Z'
       const titles = [
         '瀑布', '搭档', '作画', '口罩',
         '古代人', '谐音梗', '厉害折扣', '花束',
         '跑者', '落单耳机', '摆拍', '野猫对视',
         'Nice Try', '球体', '一饮而尽', '好快的车',
       ]
-      const cells = titles.map((title, i) => ({
-        id: i,
+      const cells = titles.map((title, position) => ({
+        position,
         title,
-        // First row all but the last cell completed → one tap away from a line.
-        completed: i === 0 || i === 1 || i === 2,
+        illustrationPath: '',
+        imageName: '',
+        // First row all but the last cell completed → one tick away from a line.
+        completed: position === 0 || position === 1 || position === 2,
+        note: '',
+        locationName: '',
       }))
+      const readCache = {
+        version: 2,
+        activeBoardId: 1,
+        boards: {
+          '1': {
+            id: 1,
+            sourceTemplateId: null,
+            title: boardTitle,
+            gridSize,
+            theme: 'mono',
+            isFavorite: false,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            cells,
+          },
+        },
+        updatedAt: nowIso,
+      }
+      wx.removeStorageSync('binwak-auth-token')
+      wx.removeStorageSync('binwak-auth-refresh-token')
+      wx.removeStorageSync('binwak-v2-outbox/guest')
       wx.setStorageSync('binwak-onboarded', 'true')
-      wx.setStorageSync('binwak-bingo-grid-size', GRID)
-      wx.setStorageSync('binwak-bingo-state', { cells, hasBingo: false, gridSize: GRID })
-      wx.setStorageSync('binwak-board-title', '测试卡片')
+      wx.setStorageSync('binwak-v2-cache/guest', readCache)
       wx.setStorageSync('binwak-nickname', '测试用户')
-      wx.setStorageSync('binwak-bingo-theme', 'default')
-    } catch (e) {}
-  })
+      wx.setStorageSync('binwak-bingo-theme', 'mono')
+      wx.setStorageSync('binwak-polaroid-show-badge', true)
+    } catch {}
+  }, FIXTURE_BOARD_TITLE, FIXTURE_GRID_SIZE)
 }
 
 /**

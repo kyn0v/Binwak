@@ -73,7 +73,7 @@ function initDb(database: Database.Database) {
     (database.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>)
       .map((row) => row.name)
   )
-  const hasExistingCoreTables = ['users', 'boards', 'cells', 'templates', 'template_cells', 'illustrations']
+  const hasExistingCoreTables = ['users', 'boards', 'cells', 'templates', 'template_cells']
     .every((table) => existingTables.has(table))
 
   if (hasExistingCoreTables) {

@@ -4,9 +4,8 @@
 
 ## 这是什么
 
-微信小程序版"城市漫步 Bingo 打卡"。本地优先（local-first）架构：
-**uni-app (Vue 3)** 前端 + **Express / SQLite** 后端。管理能力由后端 `/api/admin` 提供，
-管理后台前端**不在本仓库**——仅本地运行、经 SSH 隧道访问 `127.0.0.1:3000` 的 admin API。
+微信小程序版"城市漫步 Bingo 打卡"。采用 **Server-Truth + Bounded Outbox** 架构：
+**uni-app (Vue 3)** 前端 + **Express / SQLite** 后端。原 HTTP `/api/admin` 已退役，管理能力统一收口为纯本机服务端 Admin CLI（`npm --prefix server run admin -- stats | list-users | delete-user <id> | list-templates | hide-template <id> | pin-template <id>`），彻底消除 HTTP 管理接口攻击面。
 
 ## 技术栈
 
@@ -23,24 +22,25 @@
 ```
 .
 ├── client/          # uni-app 小程序前端
-│   ├── src/         # components / pages / config / utils / static
+│   ├── src/         # platform / services / stores / pages / components / config / utils / static
 │   └── tests/       # Vitest 单元测试 + e2e/（uni-automator）
-├── server/          # Express + SQLite 后端（含 /api/admin 管理 API）
-│   └── src/         # app.ts / routes / services / db / middleware / utils
-├── shared/          # 前后端共享类型（types.ts）
+├── server/          # Express + SQLite 后端（含本机 Admin CLI）
+│   └── src/         # app.ts / cli / routes / services / db / middleware / utils
+├── shared/          # 前后端共享契约（types.ts / constants.ts）
+├── docs/            # 架构与演进文档（v2-architecture.md）
 ├── deploy/          # PM2 / Nginx 配置、release.sh、setup.sh
 ├── scripts/         # dev-local.sh、reset-local.sh、deploy-server.sh
 └── .github/         # CI workflows、copilot-instructions、skills、agents
 ```
 
-## 架构要点：本地优先双状态
+## 架构要点：Server-Truth + Bounded Outbox
 
-状态存在 **两处**，且会互相回灌：
+V2 摒弃旧版双状态互相回灌模型，改为**服务端单一事实源 + 客户端受限出箱队列**（详见 [docs/v2-architecture.md](docs/v2-architecture.md)）：
 
-- 服务端数据库 `server/data/bingo.db`
-- 客户端缓存（微信小程序 Storage：打卡、token、词库）
+- **服务端（Single Source of Truth）**：SQLite `server/data/bingo.db`（及对象存储）是所有 Board、Cell 与媒体文件的唯一权威状态。
+- **客户端读缓存与受限出箱队列（WeChat Storage）**：由 `client/src/stores/readCache.ts`、`outbox.ts`、`appStore.ts` 管理。离线/弱网写入先乐观更新并持久化至 Bounded Outbox，联网后串行冲刷到服务端；拉取服务端数据后以服务端集合对账，自动清理已删除 Board 的本地缓存与孤立临时文件。
 
-**只清一边，另一边下次启动会把数据推回去。** 想回到"全新第一次启动"必须按顺序两边都清——见
+想回到"全新第一次启动"仍需按顺序清空服务端库与客户端 Storage（避免残留登录态或未冲刷 Outbox）——见
 [dev skill](.github/skills/dev/SKILL.md)。
 
 ## 常用命令
@@ -54,13 +54,17 @@
 | `npm run client:dev` | 构建小程序到 `client/dist/dev/mp-weixin` |
 | `npm run dev:local` | 一条命令：起后端 + 客户端 watch 构建 + 打开微信开发者工具 |
 | `npm run reset:local` | 重置本地服务端数据库 |
+| `npm run type-check` | 前后端 TypeScript 类型检查 |
+| `npm run test:all` | 运行服务端、客户端及运维脚本全部单元测试 |
+| `npm run test:ops` | 运行 `scripts/tests/` 运维脚本测试 |
 
-测试：
+测试与本机管理 CLI：
 
 ```bash
-npm --prefix server run test   # 后端单元测试
-npm --prefix client run test   # 前端单元测试
+npm --prefix server run test          # 后端单元测试
+npm --prefix client run test          # 前端单元测试
 npm --prefix client run test:e2e:mp   # 小程序 E2E（仅本地手动，需开发者工具）
+npm --prefix server run admin -- help # 本机 Admin CLI 帮助（stats / list-users / delete-user / list-templates / hide-template / pin-template）
 ```
 
 > 本地开发、`dev:fresh` 干净库、可视化 QA、重置到全新首启的完整步骤见

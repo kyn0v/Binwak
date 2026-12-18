@@ -53,6 +53,21 @@ export async function createBoundTestServer(app: RequestListener): Promise<Bound
   }
 }
 
+/**
+ * Bind an ephemeral IPv4 test server for the duration of `fn`, always closing it afterwards.
+ */
+export async function withBoundTestServer<T>(
+  app: RequestListener,
+  fn: (request: ReturnType<typeof supertest>) => Promise<T>,
+): Promise<T> {
+  const bound = await createBoundTestServer(app)
+  try {
+    return await fn(bound.request())
+  } finally {
+    await bound.close()
+  }
+}
+
 /** Create a test user in the database and return { userId, openid, token }. */
 export function createTestUser(openid = 'test-openid-001') {
   const db = getDb()

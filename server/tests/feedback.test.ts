@@ -1,14 +1,28 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import request from 'supertest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp } from '../src/app'
 import { config } from '../src/config'
 import { resetTokenCache } from '../src/services/moderation'
-import { authHeader, createTestUser } from './helpers'
+import {
+  authHeader,
+  createBoundTestServer,
+  createTestUser,
+  type BoundTestServer,
+} from './helpers'
 
 const fetchMock = vi.fn()
 vi.stubGlobal('fetch', fetchMock)
 
 const app = createApp()
+let boundServer: BoundTestServer
+const api = () => boundServer.request()
+
+beforeAll(async () => {
+  boundServer = await createBoundTestServer(app)
+})
+
+afterAll(async () => {
+  await boundServer?.close()
+})
 const originalGitHubToken = config.github.token
 const originalGitHubRepo = config.github.repo
 
@@ -38,7 +52,7 @@ describe('Feedback API', () => {
   it('rejects feedback images outside the current user namespace', async () => {
     const { token, userId } = createTestUser('feedback-user-a')
 
-    const res = await request(app)
+    const res = await api()
       .post('/api/feedback')
       .set('Authorization', authHeader(token))
       .send({
@@ -56,7 +70,7 @@ describe('Feedback API', () => {
   it('rejects feedback image path traversal keys', async () => {
     const { token } = createTestUser('feedback-user-b')
 
-    const res = await request(app)
+    const res = await api()
       .post('/api/feedback')
       .set('Authorization', authHeader(token))
       .send({
@@ -74,7 +88,7 @@ describe('Feedback API', () => {
   it('rejects more than three feedback images', async () => {
     const { token, userId } = createTestUser('feedback-user-c')
 
-    const res = await request(app)
+    const res = await api()
       .post('/api/feedback')
       .set('Authorization', authHeader(token))
       .send({
@@ -98,7 +112,7 @@ describe('Feedback API', () => {
     })
 
     const imageKey = `photos/u${userId}/abc.jpg`
-    const res = await request(app)
+    const res = await api()
       .post('/api/feedback')
       .set('Authorization', authHeader(token))
       .send({

@@ -14,12 +14,10 @@
 
 ### 功能一览
 
-- 可配置 Bingo 网格（3×3 ~ 6×6），每格拍照打卡
-- 多 Board 管理 — 创建、切换、克隆、收藏
-- 模板广场 — 发布、浏览、使用社区模板
-- 分享码 — 快速导入/导出 Board
-- 卡片导出为拍立得风格图片
-- 词库管理（支持插图）
+- 可配置 Bingo 网格（3×3 ~ 6×6），支持离线安全打卡（勾选项、拍照、短笔记、可选地点名）与联网自动云同步
+- 多 Board 管理 — 创建、切换、克隆、收藏，内置主题预设词包（如 Nice Try）并支持用户上传格子配图（UGC）
+- 点对点微信卡片分享 + 拍立得风格图片导出（支持切换极简角落标记）
+- 可插拔公开模板广场（由 `ENABLE_PLAZA` 控制开关，下一阶段推进，见 #201）
 
 ### 灵感来自
 
@@ -46,12 +44,10 @@ I wanted to try NiceTry Bingo one day, but couldn't find a usable original image
 
 ### Features
 
-- Configurable Bingo grids (3×3 ~ 6×6) with per-cell photo check-in
-- Multi-board management — create, switch, clone, favorite
-- Template plaza — publish, browse, use community templates
-- Share codes — quick import/export of a Board
-- Export cards as Polaroid-style images
-- Word bank with illustration support
+- Configurable Bingo grids (3×3 ~ 6×6) with offline-safe check-in (tick, photo, short note, optional location name) and automatic cloud sync
+- Multi-board management — create, switch, clone, and favorite boards, with built-in themed preset packs (e.g. Nice Try) and UGC cell artwork
+- Peer-to-peer WeChat card sharing + Polaroid-style image export (with a toggleable subtle corner mark)
+- Pluggable public Template Plaza (controlled by `ENABLE_PLAZA`, tracked for the next stage in #201)
 
 ### Inspired by
 

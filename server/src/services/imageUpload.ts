@@ -1,18 +1,13 @@
 /**
  * Shared image-upload plumbing.
  *
- * Three routes (`upload`, `illustrations`, admin word-bank illustration) all
- * configured an identical multer disk storage + file filter and re-implemented
- * the same illustration upsert. This module is the single source of truth so a
- * fix (e.g. allowed types, key naming, upsert semantics) only has to be made
- * once. Size limits legitimately differ per route, so they are an explicit
- * parameter rather than a hard-coded constant.
+ * Centralizes multer disk storage, MIME filtering, image normalization,
+ * content moderation, and storage persistence for upload endpoints.
  */
 import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import multer from 'multer'
-import type { Database } from 'better-sqlite3'
 import { config } from '../config'
 import { cleanupFiles, prepareImageForStorage } from './imageProcessing'
 import { checkImage, checkImageSync } from './moderation'
@@ -192,30 +187,4 @@ export async function processAndStoreImage(
       await cleanupFiles(toCleanup)
     }
   }
-}
-
-/**
- * Upsert an illustration reference for (word, userId) and report its former key.
- * Keep old and failed-write objects. A later board write may still attach these
- * shareable keys, so a reference scan cannot make inline deletion safe.
- */
-export function upsertIllustration(
-  db: Database,
-  word: string,
-  userId: number,
-  imageKey: string,
-): { previousKey: string | null } {
-  const existing = db
-    .prepare('SELECT image_path FROM illustrations WHERE word = ? AND user_id = ?')
-    .get(word, userId) as { image_path: string } | undefined
-
-  db.prepare(`
-    INSERT INTO illustrations (word, user_id, image_path)
-    VALUES (?, ?, ?)
-    ON CONFLICT(word, user_id) DO UPDATE SET
-      image_path = excluded.image_path,
-      created_at = CURRENT_TIMESTAMP
-  `).run(word, userId, imageKey)
-
-  return { previousKey: existing?.image_path || null }
 }

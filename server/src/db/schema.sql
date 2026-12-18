@@ -41,15 +41,6 @@ CREATE TABLE IF NOT EXISTS cells (
   UNIQUE(board_id, position)
 );
 
--- Word bank table
-CREATE TABLE IF NOT EXISTS word_banks (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  word       TEXT    NOT NULL,
-  sort_order INTEGER DEFAULT 0,
-  UNIQUE(user_id, word)
-);
-
 -- Indexes
 CREATE INDEX IF NOT EXISTS idx_boards_user      ON boards(user_id);
 CREATE INDEX IF NOT EXISTS idx_boards_user_list ON boards(user_id, created_at DESC);
@@ -58,7 +49,6 @@ CREATE INDEX IF NOT EXISTS idx_cells_board      ON cells(board_id);
 CREATE INDEX IF NOT EXISTS idx_cells_board_completed ON cells(board_id, completed);
 CREATE INDEX IF NOT EXISTS idx_cells_image_name ON cells(image_name);
 CREATE INDEX IF NOT EXISTS idx_cells_illustration_path ON cells(illustration_path);
-CREATE INDEX IF NOT EXISTS idx_wordbanks_user   ON word_banks(user_id);
 
 -- Templates plaza table
 CREATE TABLE IF NOT EXISTS templates (
@@ -121,17 +111,3 @@ CREATE TABLE IF NOT EXISTS template_uses (
 );
 
 CREATE INDEX IF NOT EXISTS idx_template_uses_template ON template_uses(template_id);
-
--- Illustrations table
-CREATE TABLE IF NOT EXISTS illustrations (
-  id          INTEGER PRIMARY KEY AUTOINCREMENT,
-  word        TEXT    NOT NULL,
-  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  image_path  TEXT    NOT NULL,
-  created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
-  UNIQUE(word, user_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_illustrations_user ON illustrations(user_id);
-CREATE INDEX IF NOT EXISTS idx_illustrations_word ON illustrations(word);
-CREATE INDEX IF NOT EXISTS idx_illustrations_image_path ON illustrations(image_path);

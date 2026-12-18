@@ -2,6 +2,16 @@
 
 > 本文是 Wave 1–4 重构与开发的唯一事实来源（Single Source of Truth）。一切数据模型、接口契约、客户端同步与删减决策均以此为准。
 
+## 执行状态
+
+| Wave | PR | 状态 | 范围 |
+|---|---|---|---|
+| Wave 0 | #202 | 已合并 | 清理 `webhooks` 与基线收敛 |
+| Wave 1 | #209 | 已合并 | V2 Schema、迁移（`0002_v2_schema.sql`）、共享契约与 `ENABLE_PLAZA` |
+| Wave 2 | #210 | 已合并 | 后端 V2 服务、客户端 Platform 适配层与 Read Cache + Bounded Outbox |
+| Wave 3 | #211 | 已合并 | UI 拆解、短笔记/地点打卡、灵感词包、UGC 配图、P2P 分享与拍立得导出 |
+| Wave 4 | 进行中 | 实现中 | 本机 Admin CLI、废弃表/路由下线（`0003_drop_legacy_tables.sql`）与 E2E V2 适配（待微信开发者工具最终可视化与 E2E 验收） |
+
 ---
 
 ## 1. 产品意图与第一性原理

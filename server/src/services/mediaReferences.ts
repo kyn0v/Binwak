@@ -19,22 +19,24 @@ export function extractStorageKey(pathOrUrl: string | null): string {
  * Retain those orphans until a safe collector exists. There is no collector yet.
  * Private photos keep best-effort cleanup from committed-reference scans.
  */
-export async function deleteUnreferencedMedia(db: Database, storage: StorageDriver, key: string): Promise<void> {
-  if (!key) return
+export async function deleteUnreferencedMedia(db: Database, storage: StorageDriver, key: string): Promise<boolean> {
+  if (!key) return false
   const normalizedKey = extractStorageKey(key).replace(/^uploads\//, '')
-  if (normalizedKey.startsWith('illustrations/') || normalizedKey.startsWith('templates/')) return
+  if (normalizedKey.startsWith('illustrations/') || normalizedKey.startsWith('templates/')) return false
   const references = db.prepare(`
     SELECT image_name AS key FROM cells WHERE image_name != ''
     UNION ALL SELECT illustration_path AS key FROM cells WHERE illustration_path != ''
     UNION ALL SELECT image_path AS key FROM template_cells WHERE image_path != ''
-    UNION ALL SELECT image_path AS key FROM illustrations WHERE image_path != ''
   `).iterate() as Iterable<{ key: string }>
   for (const reference of references) {
     const referenceKey = extractStorageKey(reference.key)
-    if (referenceKey === key || referenceKey === `uploads/${key}`) return
+    if (referenceKey === key || referenceKey === `uploads/${key}`) return false
   }
   try {
     validateStorageKey(key)
     await storage.delete(key)
-  } catch {}
+    return true
+  } catch {
+    return false
+  }
 }

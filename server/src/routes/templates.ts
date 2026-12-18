@@ -1,7 +1,6 @@
 /**
  * Template marketplace & P2P share snapshot API routes
  */
-import crypto from 'crypto'
 import { Router, Request, Response } from 'express'
 import { getDb, SYSTEM_ADMIN_DISPLAY_NAME } from '../db/database'
 import { asyncRoute } from '../middleware/asyncRoute'
@@ -10,7 +9,6 @@ import { getStorage } from '../services/storage'
 import { validateIdParam, isValidCategory, escapeLikePattern } from '../middleware/validate'
 import { parseTemplateCreate } from '../utils/writeValidation'
 import { checkText } from '../services/moderation'
-import { copyIllustrationsToTemplate } from '../services/templateSnapshot'
 import {
   createBoardWithCells,
   getBoardDetail,
@@ -363,7 +361,6 @@ router.post('/', authMiddleware, asyncRoute(async (req: AuthRequest, res: Respon
 
   // Validate optional UGC cells[i].illustrationPath storage keys
   const sanitizedCells: Array<{ position: number; title: string; image_path: string }> = []
-  const legacyIllustrationWords: string[] = []
   for (const cell of cells) {
     let imagePath = ''
     if (cell.illustrationPath !== undefined && cell.illustrationPath.trim() !== '') {
@@ -373,8 +370,6 @@ router.post('/', authMiddleware, asyncRoute(async (req: AuthRequest, res: Respon
         return
       }
       imagePath = sanitized
-    } else {
-      legacyIllustrationWords.push(cell.title)
     }
     sanitizedCells.push({
       position: cell.position,
@@ -441,11 +436,6 @@ router.post('/', authMiddleware, asyncRoute(async (req: AuthRequest, res: Respon
       return
     }
     throw err
-  }
-
-  // Copy author's legacy dictionary illustrations into cells without explicit illustrationPath
-  if (legacyIllustrationWords.length > 0) {
-    await copyIllustrationsToTemplate(db, templateId, userId, legacyIllustrationWords)
   }
 
   // Fetch and return
@@ -533,7 +523,7 @@ router.post('/:id/favorite', authMiddleware, (req: AuthRequest, res: Response) =
 })
 
 // ── POST /api/templates/:id/use - use template to create a board (auth required) ──
-router.post('/:id/use', authMiddleware, asyncRoute(async (req: AuthRequest, res: Response) => {
+router.post('/:id/use', authMiddleware, (req: AuthRequest, res: Response) => {
   const db = getDb()
   const userId = req.user!.userId
   const templateId = parseInt(req.params.id as string)
@@ -609,28 +599,9 @@ router.post('/:id/use', authMiddleware, asyncRoute(async (req: AuthRequest, res:
     throw err
   }
 
-  // Copy template illustrations to user's illustrations table (skip if user already has one)
-  const cellsWithImages = cells.filter((c) => c.image_path && c.title)
-  if (cellsWithImages.length > 0) {
-    const storage = getStorage()
-    const existingIllust = db.prepare('SELECT 1 FROM illustrations WHERE word = ? AND user_id = ?')
-    const insertIllust = db.prepare('INSERT INTO illustrations (word, user_id, image_path) VALUES (?, ?, ?)')
-    for (const cell of cellsWithImages) {
-      try {
-        if (existingIllust.get(cell.title, userId)) continue
-        const ext = cell.image_path.split('.').pop() || 'jpg'
-        const destKey = `illustrations/u${userId}/${crypto.randomUUID()}.${ext}`
-        await storage.copy(cell.image_path, destKey)
-        insertIllust.run(cell.title, userId, destKey)
-      } catch {
-        // Non-critical: skip if copy fails
-      }
-    }
-  }
-
   const detail = getBoardDetail(boardId, db)!
   res.status(201).json({ success: true, data: detail })
-}))
+})
 
 // ── DELETE /api/templates/:id - delete own template (auth required) ──
 router.delete('/:id', authMiddleware, (req: AuthRequest, res: Response) => {
