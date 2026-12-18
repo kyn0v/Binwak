@@ -14,6 +14,8 @@ import {
   FIXTURE_GRID_SIZE,
   TAB_INDEX,
   gotoMain,
+  queryAllIn,
+  queryIn,
   seedFixtures,
   switchTab,
 } from './helpers'
@@ -39,17 +41,17 @@ describe('main tab shell (smoke)', () => {
   })
 
   it('shows the home header and board title', async () => {
-    const title = await page.$('.title-art')
+    const title = await queryIn(page, ['.index-tab-host'], '.title-art')
     expect(title).toBeTruthy()
     expect(await title.text()).toContain('Binwak')
 
-    const boardTitle = await page.$('.board-title-text')
+    const boardTitle = await queryIn(page, ['.index-tab-host'], '.board-title-text')
     expect(boardTitle).toBeTruthy()
     expect(await boardTitle.text()).toBe(FIXTURE_BOARD_TITLE)
   })
 
   it('renders the N×N grid cells', async () => {
-    const cells = await page.$$('.cell')
+    const cells = await queryAllIn(page, ['.index-tab-host'], '.cell')
     expect(cells.length).toBe(FIXTURE_GRID_SIZE * FIXTURE_GRID_SIZE)
   })
 
@@ -58,7 +60,7 @@ describe('main tab shell (smoke)', () => {
       throw new Error('TAB_INDEX.plaza is undefined while ENABLE_PLAZA is enabled')
     }
     await switchTab(page, TAB_INDEX.plaza)
-    const title = await page.$('.plaza-title')
+    const title = await queryIn(page, ['.plaza-tab-host'], '.plaza-title')
     expect(title).toBeTruthy()
   })
 
@@ -67,9 +69,9 @@ describe('main tab shell (smoke)', () => {
     const current = await program.currentPage()
     expect(current.path).toContain('pages/index/index')
 
-    const profilePage = await page.$('.profile-page')
+    const profilePage = await queryIn(page, ['.profile-tab-host'], '.profile-page')
     expect(profilePage).toBeTruthy()
-    const username = await page.$('.username')
+    const username = await queryIn(page, ['.profile-tab-host'], '.username')
     expect(username).toBeTruthy()
   })
 })

@@ -93,8 +93,8 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   close: []
   save: [title: string]
-  uploadArtwork: [tempFilePath: string]
-  clearArtwork: []
+  artwork: [tempFilePath: string]
+  clearartwork: []
 }>()
 
 const appStore = useAppStore()
@@ -144,7 +144,7 @@ async function onChooseArtwork(): Promise<void> {
     const rawPath = await chooseSquareImage()
     if (!rawPath) return
     const croppedPath = await cropImageToSquare(rawPath)
-    emit('uploadArtwork', croppedPath)
+    emit('artwork', croppedPath)
   } catch (err) {
     if (!isCancelError(err)) {
       uni.showToast({ title: '选择或裁剪配图失败', icon: 'none' })
@@ -156,7 +156,7 @@ async function onChooseArtwork(): Promise<void> {
 
 function onClearArtwork(): void {
   if (pickingArtwork.value || props.uploadingArtwork) return
-  emit('clearArtwork')
+  emit('clearartwork')
 }
 
 function onSave(): void {

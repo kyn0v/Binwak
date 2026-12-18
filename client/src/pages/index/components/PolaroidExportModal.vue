@@ -59,13 +59,13 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   close: []
-  toggleBadge: [value: boolean]
+  badge: [value: boolean]
   save: []
 }>()
 
 function onToggleBadge(): void {
   if (props.rendering) return
-  emit('toggleBadge', !props.showBrandBadge)
+  emit('badge', !props.showBrandBadge)
 }
 
 function onSave(): void {

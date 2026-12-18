@@ -61,7 +61,7 @@
         <view class="secondary-btn" @tap="emit('clone', board.id)">
           <text>克隆副本</text>
         </view>
-        <view class="secondary-btn" @tap="emit('toggle-favorite', board.id)">
+        <view class="secondary-btn" @tap="emit('favorite', board.id)">
           <text>{{ board.isFavorite ? '★ 取消收藏' : '☆ 收藏' }}</text>
         </view>
         <view class="secondary-btn danger-btn" @tap="onRequestDelete">
@@ -108,7 +108,7 @@ const emit = defineEmits<{
   (e: 'open', boardId: number): void
   (e: 'rename', boardId: number): void
   (e: 'clone', boardId: number): void
-  (e: 'toggle-favorite', boardId: number): void
+  (e: 'favorite', boardId: number): void
   (e: 'delete', boardId: number): void
 }>()
 

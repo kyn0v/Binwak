@@ -43,56 +43,62 @@ export const TAB_INDEX: TabIndexMap = ENABLE_PLAZA
  * hydrates the exact same board and cells on every run when offline.
  */
 export async function seedFixtures(): Promise<void> {
-  await program.evaluate((boardTitle: string, gridSize: number) => {
-    try {
-      const nowIso = '2026-06-01T00:00:00.000Z'
-      const titles = [
-        '瀑布', '搭档', '作画', '口罩',
-        '古代人', '谐音梗', '厉害折扣', '花束',
-        '跑者', '落单耳机', '摆拍', '野猫对视',
-        'Nice Try', '球体', '一饮而尽', '好快的车',
-      ]
-      const cells = titles.map((title, position) => ({
-        position,
-        title,
-        illustrationPath: '',
-        imageName: '',
-        completed: position % 3 === 0,
-        note: '',
-        locationName: '',
-        // Mock a photo in the first cell so the board exercises the image-cell
-        // render path. /static/logo.png is bundled, so it renders offline and
-        // produces reproducible pixels (unlike a remote upload URL).
-        ...(position === 0 ? { imageUrl: '/static/logo.png' } : {}),
-      }))
-      const readCache = {
-        version: 2,
-        activeBoardId: 1,
-        boards: {
-          '1': {
-            id: 1,
-            sourceTemplateId: null,
-            title: boardTitle,
-            gridSize,
-            theme: 'mono',
-            isFavorite: false,
-            createdAt: nowIso,
-            updatedAt: nowIso,
-            cells,
-          },
+  const result = await program.evaluate((boardTitle: string, gridSize: number) => {
+    const nowIso = '2026-06-01T00:00:00.000Z'
+    const titles = [
+      '瀑布', '搭档', '作画', '口罩',
+      '古代人', '谐音梗', '厉害折扣', '花束',
+      '跑者', '落单耳机', '摆拍', '野猫对视',
+      'Nice Try', '球体', '一饮而尽', '好快的车',
+    ]
+    const cells = titles.map((title, position) => ({
+      position,
+      title,
+      illustrationPath: '',
+      imageName: '',
+      completed: position % 3 === 0,
+      note: '',
+      locationName: '',
+      // Mock a photo in the first cell so the board exercises the image-cell
+      // render path. /static/logo.png is bundled, so it renders offline and
+      // produces reproducible pixels (unlike a remote upload URL).
+      ...(position === 0 ? { imageUrl: '/static/logo.png' } : {}),
+    }))
+    const readCache = {
+      version: 2,
+      activeBoardId: 1,
+      boards: {
+        '1': {
+          id: 1,
+          sourceTemplateId: null,
+          title: boardTitle,
+          gridSize,
+          theme: 'mono',
+          isFavorite: false,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          cells,
         },
-        updatedAt: nowIso,
-      }
-      wx.removeStorageSync('binwak-auth-token')
-      wx.removeStorageSync('binwak-auth-refresh-token')
-      wx.removeStorageSync('binwak-v2-outbox/guest')
-      wx.setStorageSync('binwak-onboarded', 'true')
-      wx.setStorageSync('binwak-v2-cache/guest', readCache)
-      wx.setStorageSync('binwak-nickname', '测试用户')
-      wx.setStorageSync('binwak-bingo-theme', 'mono')
-      wx.setStorageSync('binwak-polaroid-show-badge', true)
-    } catch {}
+      },
+      updatedAt: nowIso,
+    }
+    wx.removeStorageSync('binwak-auth-token')
+    wx.removeStorageSync('binwak-auth-refresh-token')
+    wx.removeStorageSync('binwak-principal-v2')
+    wx.removeStorageSync('binwak-v2-outbox/guest')
+    wx.setStorageSync('binwak-onboarded', 'true')
+    wx.setStorageSync('binwak-v2-cache/guest', readCache)
+    wx.setStorageSync('binwak-nickname', '测试用户')
+    wx.setStorageSync('binwak-bingo-theme', 'mono')
+    wx.setStorageSync('binwak-polaroid-show-badge', true)
+    const verify = wx.getStorageSync('binwak-v2-cache/guest')
+    return {
+      completedCount: verify?.boards?.['1']?.cells?.filter((c: any) => c.completed).length,
+    }
   }, FIXTURE_BOARD_TITLE, FIXTURE_GRID_SIZE)
+  if (!result || result.completedCount !== 6) {
+    throw new Error(`seedFixtures verification failed: ${JSON.stringify(result)}`)
+  }
 }
 
 /**
@@ -125,6 +131,31 @@ export async function switchTab(page: any, idx: number): Promise<void> {
 }
 
 /**
+ * Query inside a WeChat custom component boundary (e.g. `index-tab`, `profile-tab`,
+ * `cell-checkin-modal`). On `mp-weixin`, `page.$('.cls')` does not pierce custom
+ * component shadow trees, whereas on H5 the component tag does not exist in DOM,
+ * so falling back to `root` keeps the same helper working on both targets.
+ */
+export async function getComponent(root: any, ...tags: string[]): Promise<any> {
+  let scope = root
+  for (const tag of tags) {
+    const child = await scope.$(tag)
+    if (child) scope = child
+  }
+  return scope
+}
+
+export async function queryIn(root: any, tags: string[], selector: string): Promise<any> {
+  const scope = await getComponent(root, ...tags)
+  return scope.$(selector)
+}
+
+export async function queryAllIn(root: any, tags: string[], selector: string): Promise<any[]> {
+  const scope = await getComponent(root, ...tags)
+  return scope.$$(selector)
+}
+
+/**
  * Seed a V2 board that is one cell short of a Bingo line, so completing cell 3
  * (last cell of the first row) via CellCheckinModal triggers BingoCelebration.
  *
@@ -132,53 +163,60 @@ export async function switchTab(page: any, idx: number): Promise<void> {
  * so completing cell 3 increments `bingoLines` from 0 → 1 and opens `.bingo-overlay`.
  */
 export async function seedBingoReadyBoard(): Promise<void> {
-  await program.evaluate((boardTitle: string, gridSize: number) => {
-    try {
-      const nowIso = '2026-06-01T00:00:00.000Z'
-      const titles = [
-        '瀑布', '搭档', '作画', '口罩',
-        '古代人', '谐音梗', '厉害折扣', '花束',
-        '跑者', '落单耳机', '摆拍', '野猫对视',
-        'Nice Try', '球体', '一饮而尽', '好快的车',
-      ]
-      const cells = titles.map((title, position) => ({
-        position,
-        title,
-        illustrationPath: '',
-        imageName: '',
-        // First row all but the last cell completed → one tick away from a line.
-        completed: position === 0 || position === 1 || position === 2,
-        note: '',
-        locationName: '',
-      }))
-      const readCache = {
-        version: 2,
-        activeBoardId: 1,
-        boards: {
-          '1': {
-            id: 1,
-            sourceTemplateId: null,
-            title: boardTitle,
-            gridSize,
-            theme: 'mono',
-            isFavorite: false,
-            createdAt: nowIso,
-            updatedAt: nowIso,
-            cells,
-          },
+  const result = await program.evaluate((boardTitle: string, gridSize: number) => {
+    const nowIso = '2026-06-01T00:00:00.000Z'
+    const titles = [
+      '瀑布', '搭档', '作画', '口罩',
+      '古代人', '谐音梗', '厉害折扣', '花束',
+      '跑者', '落单耳机', '摆拍', '野猫对视',
+      'Nice Try', '球体', '一饮而尽', '好快的车',
+    ]
+    const cells = titles.map((title, position) => ({
+      position,
+      title,
+      illustrationPath: '',
+      imageName: '',
+      // First row all but the last cell completed → one tick away from a line.
+      completed: position === 0 || position === 1 || position === 2,
+      note: '',
+      locationName: '',
+    }))
+    const readCache = {
+      version: 2,
+      activeBoardId: 1,
+      boards: {
+        '1': {
+          id: 1,
+          sourceTemplateId: null,
+          title: boardTitle,
+          gridSize,
+          theme: 'mono',
+          isFavorite: false,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          cells,
         },
-        updatedAt: nowIso,
-      }
-      wx.removeStorageSync('binwak-auth-token')
-      wx.removeStorageSync('binwak-auth-refresh-token')
-      wx.removeStorageSync('binwak-v2-outbox/guest')
-      wx.setStorageSync('binwak-onboarded', 'true')
-      wx.setStorageSync('binwak-v2-cache/guest', readCache)
-      wx.setStorageSync('binwak-nickname', '测试用户')
-      wx.setStorageSync('binwak-bingo-theme', 'mono')
-      wx.setStorageSync('binwak-polaroid-show-badge', true)
-    } catch {}
+      },
+      updatedAt: nowIso,
+    }
+    wx.removeStorageSync('binwak-auth-token')
+    wx.removeStorageSync('binwak-auth-refresh-token')
+    wx.removeStorageSync('binwak-principal-v2')
+    wx.removeStorageSync('binwak-v2-outbox/guest')
+    wx.setStorageSync('binwak-onboarded', 'true')
+    wx.setStorageSync('binwak-v2-cache/guest', readCache)
+    wx.setStorageSync('binwak-nickname', '测试用户')
+    wx.setStorageSync('binwak-bingo-theme', 'mono')
+    wx.setStorageSync('binwak-polaroid-show-badge', true)
+    const verify = wx.getStorageSync('binwak-v2-cache/guest')
+    return {
+      completedCount: verify?.boards?.['1']?.cells?.filter((c: any) => c.completed).length,
+      cell3Completed: verify?.boards?.['1']?.cells?.[3]?.completed,
+    }
   }, FIXTURE_BOARD_TITLE, FIXTURE_GRID_SIZE)
+  if (!result || result.completedCount !== 3 || result.cell3Completed !== false) {
+    throw new Error(`seedBingoReadyBoard verification failed: ${JSON.stringify(result)}`)
+  }
 }
 
 /**

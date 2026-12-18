@@ -15,6 +15,8 @@ import {
   TAB_INDEX,
   gotoMain,
   mockPlazaTemplates,
+  queryAllIn,
+  queryIn,
   restorePlazaTemplates,
   seedFixtures,
   switchTab,
@@ -41,18 +43,18 @@ import {
   })
 
   it('renders the header stack (title + tabs + search)', async () => {
-    expect(await page.$('.plaza-header-stack')).toBeTruthy()
-    expect(await page.$('.plaza-title')).toBeTruthy()
-    expect(await page.$('.search-bar')).toBeTruthy()
+    expect(await queryIn(page, ['.plaza-tab-host'], '.plaza-header-stack')).toBeTruthy()
+    expect(await queryIn(page, ['.plaza-tab-host'], '.plaza-title')).toBeTruthy()
+    expect(await queryIn(page, ['.plaza-tab-host'], '.search-bar')).toBeTruthy()
   })
 
   it('renders the category tabs and sort bar', async () => {
-    expect(await page.$('.category-tabs')).toBeTruthy()
-    expect(await page.$('.sort-bar')).toBeTruthy()
+    expect(await queryIn(page, ['.plaza-tab-host'], '.category-tabs')).toBeTruthy()
+    expect(await queryIn(page, ['.plaza-tab-host'], '.sort-bar')).toBeTruthy()
   })
 
   it('renders template cards from the mocked list', async () => {
-    const cards = await page.$$('.template-card')
+    const cards = await queryAllIn(page, ['.plaza-tab-host'], '.template-card')
     expect(cards.length).toBeGreaterThan(0)
   })
 
@@ -60,12 +62,12 @@ import {
     // In the flow layout the content scroll-view fills the space below the sort
     // bar, so the first card's top edge must sit at or below the sort bar's
     // bottom — never tucked behind the header stack.
-    const sort = await page.$('.sort-bar')
+    const sort = await queryIn(page, ['.plaza-tab-host'], '.sort-bar')
     const sortOffset = await sort.offset()
     const sortSize = await sort.size()
     const sortBottom = sortOffset.top + sortSize.height
 
-    const firstCard = (await page.$$('.template-card'))[0]
+    const firstCard = (await queryAllIn(page, ['.plaza-tab-host'], '.template-card'))[0]
     expect(firstCard).toBeTruthy()
     const cardOffset = await firstCard.offset()
 
@@ -74,14 +76,14 @@ import {
   })
 
   it('switches to favorites and back to discover', async () => {
-    const tabs = await page.$$('.top-tab')
+    const tabs = await queryAllIn(page, ['.plaza-tab-host'], '.top-tab')
     expect(tabs.length).toBe(2)
     await tabs[1].tap() // 我的收藏
     await page.waitFor(1000)
     // sort bar is discover-only; gone on favorites
-    expect(await page.$('.sort-bar')).toBeFalsy()
+    expect(await queryIn(page, ['.plaza-tab-host'], '.sort-bar')).toBeFalsy()
     await tabs[0].tap() // back to 发现
     await page.waitFor(1000)
-    expect(await page.$('.sort-bar')).toBeTruthy()
+    expect(await queryIn(page, ['.plaza-tab-host'], '.sort-bar')).toBeTruthy()
   })
 })
