@@ -95,7 +95,7 @@
     </template>
 
     <NewBoardModal :visible="createModal.visible" :default-title="createModal.defaultTitle" :submitting="createModal.submitting" @close="createModal.visible = false" @confirm="onConfirmCreate" />
-    <BoardPreviewSheet :board="previewSummary" :cells="preview.cells" :loading="preview.loading" @close="closePreview" @open="openBoardAndReturn" @rename="(id) => openNameDialog('rename', id)" @clone="(id) => openNameDialog('clone', id)" @toggle-favorite="onToggleFavorite" @delete="onDeleteBoard" />
+    <BoardPreviewSheet :board="previewSummary" :cells="preview.cells" :loading="preview.loading" @close="closePreview" @open="openBoardAndReturn" @rename="(id) => openNameDialog('rename', id)" @clone="(id) => openNameDialog('clone', id)" @favorite="onToggleFavorite" @delete="onDeleteBoard" />
 
     <!-- Rename / Clone dialog -->
     <view v-if="nameDialog.visible" class="dialog-overlay" @tap="nameDialog.visible = false">

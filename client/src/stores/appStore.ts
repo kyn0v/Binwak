@@ -1,4 +1,4 @@
-import { computed, ref, shallowRef, type ComputedRef, type Ref } from 'vue'
+import { computed, effectScope, ref, shallowRef, type ComputedRef, type Ref } from 'vue'
 import type {
   BoardDetail,
   UploadIllustrationResponse,
@@ -317,6 +317,16 @@ function createAppStoreInstance(): InternalAppStoreHandle {
   }
 
   async function bootstrap(): Promise<void> {
+    const token = getAccessToken()
+    const principal = token ? getPrincipal() : null
+    if (!token) {
+      loggedIn.value = false
+      userId.value = null
+      switchAccountStore(null)
+    } else if (principal) {
+      userId.value = principal.userId
+      switchAccountStore(principal.userId)
+    }
     activeStore.value.hydrateFromCache()
     ensureListenersAttached()
 
@@ -575,7 +585,15 @@ let singleton: InternalAppStoreHandle | null = null
 
 export function useAppStore(): AppStore {
   if (singleton === null) {
-    singleton = createAppStoreInstance()
+    const scope = effectScope(true)
+    const handle = scope.run(() => createAppStoreInstance())!
+    singleton = {
+      store: handle.store,
+      dispose() {
+        handle.dispose()
+        scope.stop()
+      },
+    }
   }
   return singleton.store
 }

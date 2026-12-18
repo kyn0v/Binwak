@@ -1,4 +1,4 @@
-import { computed, ref, type ComputedRef, type Ref } from 'vue'
+import { computed, effectScope, ref, type ComputedRef, type Ref } from 'vue'
 import type { Board, Cell, UploadResponse } from '../../../shared/types'
 import { PRESET_PACKS, countBingoLines } from '../../../shared/constants'
 import { getPlatform, type PlatformAdapter } from '@/platform'
@@ -186,23 +186,28 @@ export function createBoardStore(options: CreateBoardStoreOptions): BoardStore {
   const isSyncing = ref<boolean>(false)
   const lastSyncError = ref<string | null>(null)
 
-  const activeBoard = computed<CachedBoard | null>(() => {
-    if (activeBoardId.value === null) return null
-    return boards.value.find((board) => board.id === activeBoardId.value) ?? null
-  })
+  const storeScope = effectScope(true)
+  const { activeBoard, bingoLines } = storeScope.run(() => {
+    const activeBoardRef = computed<CachedBoard | null>(() => {
+      if (activeBoardId.value === null) return null
+      return boards.value.find((board) => board.id === activeBoardId.value) ?? null
+    })
 
-  const bingoLines = computed<number>(() => {
-    const board = activeBoard.value
-    if (!board) return 0
-    const total = board.gridSize * board.gridSize
-    const completed = Array.from({ length: total }, () => false)
-    for (const cell of board.cells) {
-      if (cell.position >= 0 && cell.position < total) {
-        completed[cell.position] = cell.completed
+    const bingoLinesRef = computed<number>(() => {
+      const board = activeBoardRef.value
+      if (!board) return 0
+      const total = board.gridSize * board.gridSize
+      const completed = Array.from({ length: total }, () => false)
+      for (const cell of board.cells) {
+        if (cell.position >= 0 && cell.position < total) {
+          completed[cell.position] = cell.completed
+        }
       }
-    }
-    return countBingoLines(completed, board.gridSize)
-  })
+      return countBingoLines(completed, board.gridSize)
+    })
+
+    return { activeBoard: activeBoardRef, bingoLines: bingoLinesRef }
+  })!
 
   function syncRefs(): void {
     boards.value = Object.values(cache.boards).map(cloneBoard)

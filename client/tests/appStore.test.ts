@@ -1,3 +1,4 @@
+import { effectScope } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
   Board,
@@ -595,5 +596,58 @@ describe('shared/constants: countBingoLines & PRESET_PACKS', () => {
     const citywalk = PRESET_PACKS.find((pack) => pack.id === 'citywalk')
     expect(nicetry?.words).toEqual(NICETRY_WORDS)
     expect(citywalk?.words).toEqual(DEFAULT_WORDS)
+  })
+
+  it('keeps singleton computed refs reactive after the creating component effectScope stops', () => {
+    resetAppStore()
+    resetApiClientState()
+    const { platform } = createFakePlatform(false)
+    setPlatform(platform)
+
+    platform.storage.set('binwak-v2-cache/guest', {
+      version: 2,
+      activeBoardId: 1,
+      boards: {
+        '1': {
+          id: 1,
+          sourceTemplateId: null,
+          title: '首屏卡片',
+          gridSize: 3,
+          theme: 'mono',
+          isFavorite: false,
+          createdAt: '2026-06-01T00:00:00.000Z',
+          updatedAt: '2026-06-01T00:00:00.000Z',
+          cells: Array.from({ length: 9 }, (_, position) => ({
+            position,
+            title: `词${position}`,
+            illustrationPath: '',
+            imageName: '',
+            completed: position < 2,
+            note: '',
+            locationName: '',
+          })),
+        },
+      },
+      updatedAt: '2026-06-01T00:00:00.000Z',
+    })
+
+    // Simulate first component mounting and initializing singleton useAppStore()
+    const firstComponentScope = effectScope()
+    const store = firstComponentScope.run(() => {
+      const s = useAppStore()
+      s.boardStore.hydrateFromCache()
+      return s
+    })!
+    expect(store.activeBoard.value?.title).toBe('首屏卡片')
+    expect(store.bingoLines.value).toBe(0)
+
+    // Unmount first component (e.g. wx.reLaunch / route change)
+    firstComponentScope.stop()
+
+    // Completing cell 2 must still recompute activeBoard and bingoLines to 1
+    const res = store.boardStore.updateCell(2, { completed: true })
+    expect(res.ok).toBe(true)
+    expect(store.activeBoard.value?.cells[2]?.completed).toBe(true)
+    expect(store.bingoLines.value).toBe(1)
   })
 })

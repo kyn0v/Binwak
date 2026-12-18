@@ -4,17 +4,18 @@
       <view v-show="currentTab === 'index'" class="tab-pane tab-pane-noscroll">
         <IndexTab
           ref="indexRef"
+          class="index-tab-host"
           :capsule-top="capsuleTop"
           :capsule-right-rpx="capsuleRightRpx"
           :share-template-id="pendingShareTemplateId"
-          @clear-share-template="pendingShareTemplateId = null"
+          @clearshare="pendingShareTemplateId = null"
         />
       </view>
       <view v-if="ENABLE_PLAZA && currentTab === 'plaza'" class="tab-pane">
-        <PlazaTab ref="plazaRef" :capsule-top="capsuleTop" />
+        <PlazaTab ref="plazaRef" class="plaza-tab-host" :capsule-top="capsuleTop" />
       </view>
       <view v-if="profileMounted" v-show="currentTab === 'profile'" class="tab-pane">
-        <ProfileTab ref="profileRef" :capsule-top="capsuleTop" />
+        <ProfileTab ref="profileRef" class="profile-tab-host" :capsule-top="capsuleTop" />
       </view>
     </view>
 

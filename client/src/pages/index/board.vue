@@ -106,44 +106,49 @@
     </view>
 
     <CellCheckinModal
+      class="checkin-modal-host"
       :visible="checkinPosition !== null"
       :cell="selectedCheckinCell"
       :busy="checkinBusy"
       @close="checkinPosition = null"
-      @capture-photo="onCaptureCellPhoto"
-      @toggle-tick="onToggleCellTick"
-      @save-note="onSaveCellNote"
+      @photo="onCaptureCellPhoto"
+      @tick="onToggleCellTick"
+      @note="onSaveCellNote"
       @unmark="onUnmarkCell"
     />
 
     <CellEditModal
+      class="edit-modal-host"
       :visible="editPosition !== null"
       :cell="selectedEditCell"
       :uploading-artwork="uploadingArtwork"
       @close="editPosition = null"
       @save="onSaveCellTitle"
-      @upload-artwork="onUploadCellArtwork"
-      @clear-artwork="onClearCellArtwork"
+      @artwork="onUploadCellArtwork"
+      @clearartwork="onClearCellArtwork"
     />
 
     <PolaroidExportModal
+      class="export-modal-host"
       :visible="exportModalVisible"
       :preview-image-path="previewImagePath"
       :rendering="exportRendering"
       :show-brand-badge="appStore.showPolaroidBadge.value"
       :saving="savingToAlbum"
       @close="closeExportModal"
-      @toggle-badge="onTogglePolaroidBadge"
+      @badge="onTogglePolaroidBadge"
       @save="onSavePolaroid"
     />
 
     <ShareTemplatePreviewModal
+      class="share-preview-modal-host"
       :template-id="props.shareTemplateId"
-      @close="emit('clear-share-template')"
+      @close="emit('clearshare')"
       @imported="onSharedTemplateImported"
     />
 
     <BingoCelebration
+      class="bingo-modal-host"
       :show="showBingo"
       :is-all-done="isAllDone"
       :bingo-line-count="bingoLineCount"
@@ -181,7 +186,7 @@ const props = withDefaults(defineProps<{
   shareTemplateId?: number | null
 }>(), { capsuleTop: 0, capsuleRightRpx: 24, shareTemplateId: null })
 
-const emit = defineEmits<{ 'clear-share-template': [] }>()
+const emit = defineEmits<{ clearshare: [] }>()
 
 const appStore = useAppStore()
 const { theme, getThemeStyle } = useTheme()
@@ -487,7 +492,7 @@ function onBingoExport(): void {
   openExportModal()
 }
 function onSharedTemplateImported(_boardId: number, title: string): void {
-  emit('clear-share-template')
+  emit('clearshare')
   resetProgressMilestones()
   lastBingoLines = 0
   showMilestone('🎉', `已导入「${title}」`)
@@ -532,6 +537,12 @@ watch(displayCells, (cells) => {
 })
 
 onMounted(async () => {
+  appStore.boardStore.hydrateFromCache()
+  if (appStore.activeBoard.value) {
+    lastBoardId = appStore.activeBoardId.value
+    lastBingoLines = appStore.bingoLines.value
+    isLoading.value = false
+  }
   try {
     await appStore.bootstrap()
     lastBoardId = appStore.activeBoardId.value

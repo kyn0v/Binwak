@@ -130,9 +130,9 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   close: []
-  capturePhoto: [tempFilePath: string, meta: CheckinMetaPayload]
-  toggleTick: [meta: CheckinMetaPayload]
-  saveNote: [meta: CheckinMetaPayload]
+  photo: [tempFilePath: string, meta: CheckinMetaPayload]
+  tick: [meta: CheckinMetaPayload]
+  note: [meta: CheckinMetaPayload]
   unmark: []
 }>()
 
@@ -179,7 +179,7 @@ async function onPickPhoto(): Promise<void> {
     const pickedPath = await chooseSquareImage()
     if (!pickedPath) return
     const croppedPath = await cropImageToSquare(pickedPath)
-    emit('capturePhoto', croppedPath, buildMeta())
+    emit('photo', croppedPath, buildMeta())
   } catch (err) {
     if (!isCancelError(err)) {
       uni.showToast({ title: '选择或裁剪照片失败', icon: 'none' })
@@ -191,12 +191,12 @@ async function onPickPhoto(): Promise<void> {
 
 function onToggleTick(): void {
   if (picking.value || props.busy) return
-  emit('toggleTick', buildMeta())
+  emit('tick', buildMeta())
 }
 
 function onSaveNote(): void {
   if (picking.value || props.busy) return
-  emit('saveNote', buildMeta())
+  emit('note', buildMeta())
 }
 
 function onUnmark(): void {
