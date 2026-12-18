@@ -126,16 +126,3 @@ CREATE TABLE IF NOT EXISTS illustrations (
 
 CREATE INDEX IF NOT EXISTS idx_illustrations_user ON illustrations(user_id);
 CREATE INDEX IF NOT EXISTS idx_illustrations_word ON illustrations(word);
-
--- ── Webhooks (for integrating with Agent / Bot / OpenClaw) ──
-
-CREATE TABLE IF NOT EXISTS webhooks (
-  id          INTEGER PRIMARY KEY AUTOINCREMENT,
-  url         TEXT    NOT NULL,
-  secret      TEXT,
-  events      TEXT    NOT NULL DEFAULT '["*"]',
-  description TEXT,
-  active      INTEGER NOT NULL DEFAULT 1,
-  created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
-  updated_at  DATETIME DEFAULT CURRENT_TIMESTAMP
-);

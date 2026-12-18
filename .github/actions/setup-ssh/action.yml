@@ -17,11 +17,16 @@ runs:
   steps:
     - name: Configure SSH
       shell: bash
+      env:
+        SSH_PRIVATE_KEY: ${{ inputs.private-key }}
+        SSH_HOST: ${{ inputs.host }}
+        SSH_PORT: ${{ inputs.port }}
       run: |
         set -euo pipefail
         mkdir -p ~/.ssh
         chmod 700 ~/.ssh
-        printf '%s\n' "${{ inputs.private-key }}" > ~/.ssh/id_rsa
+        printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_rsa
         chmod 600 ~/.ssh/id_rsa
-        ssh-keyscan -p "${{ inputs.port }}" "${{ inputs.host }}" >> ~/.ssh/known_hosts
+        PORT="${SSH_PORT:-22}"
+        ssh-keyscan -p "$PORT" "$SSH_HOST" >> ~/.ssh/known_hosts
         chmod 644 ~/.ssh/known_hosts

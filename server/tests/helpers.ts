@@ -1,10 +1,57 @@
 /**
- * Test helpers for generating JWT tokens and creating test users.
+ * Test helpers for generating JWT tokens, creating test users, and binding HTTP servers.
  */
+import http from 'http'
+import type { RequestListener } from 'http'
 import jwt from 'jsonwebtoken'
+import supertest from 'supertest'
 import { config } from '../src/config'
 import { getDb } from '../src/db/database'
 import type { JwtPayload } from '../src/middleware/auth'
+
+export interface BoundTestServer {
+  server: http.Server
+  request: () => ReturnType<typeof supertest>
+  close: () => Promise<void>
+}
+
+/**
+ * Bind an HTTP server explicitly to IPv4 loopback (127.0.0.1, ephemeral port)
+ * to avoid supertest's `app.listen(0)` (`::`) vs `127.0.0.1:P` dual-stack port
+ * collisions on macOS.
+ */
+export async function createBoundTestServer(app: RequestListener): Promise<BoundTestServer> {
+  const server = http.createServer(app)
+  await new Promise<void>((resolve, reject) => {
+    const onError = (err: Error) => {
+      server.off('listening', onListening)
+      reject(err)
+    }
+    const onListening = () => {
+      server.off('error', onError)
+      resolve()
+    }
+    server.once('error', onError)
+    server.once('listening', onListening)
+    server.listen(0, '127.0.0.1')
+  })
+
+  return {
+    server,
+    request: () => supertest(server),
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        if (!server.listening) {
+          resolve()
+          return
+        }
+        server.close((err) => {
+          if (err) reject(err)
+          else resolve()
+        })
+      }),
+  }
+}
 
 /** Create a test user in the database and return { userId, openid, token }. */
 export function createTestUser(openid = 'test-openid-001') {
