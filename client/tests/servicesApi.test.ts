@@ -813,6 +813,44 @@ describe('templates API service', () => {
     const quota = await getPublishQuota()
     expect(quota.dailyRemaining).toBe(2)
   })
+
+  it('propagates shareToken in getTemplate(id, shareToken) and useTemplate(id, title, shareToken)', async () => {
+    setSessionTokens('tok-tpl', 'ref-tpl')
+
+    harness.requestMock
+      .mockResolvedValueOnce(okResponse({ id: 101, title: '好友分享卡', visibility: 'unlisted' }))
+      .mockResolvedValueOnce(okResponse({ id: 202, title: '自定义标题', gridSize: 3, cells: [] }))
+      .mockResolvedValueOnce(okResponse({ id: 203, title: '好友分享卡', gridSize: 3, cells: [] }))
+
+    await getTemplate(101, 'tok+secret/1')
+    expect(harness.requestMock).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        url: resolveApiUrl('/api/templates/101?token=tok%2Bsecret%2F1'),
+        method: 'GET',
+      }),
+    )
+
+    await useTemplate(101, '自定义标题', 'tok+secret/1')
+    expect(harness.requestMock).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        url: resolveApiUrl('/api/templates/101/use'),
+        method: 'POST',
+        data: { title: '自定义标题', token: 'tok+secret/1' },
+      }),
+    )
+
+    await useTemplate(101, undefined, 'tok+secret/1')
+    expect(harness.requestMock).toHaveBeenNthCalledWith(
+      3,
+      expect.objectContaining({
+        url: resolveApiUrl('/api/templates/101/use'),
+        method: 'POST',
+        data: { token: 'tok+secret/1' },
+      }),
+    )
+  })
 })
 
 describe('feedback & moderation API service', () => {

@@ -128,7 +128,7 @@ describe('Feedback API', () => {
     const githubCall = fetchMock.mock.calls[2]
     expect(githubCall[0]).toContain('api.github.com')
     expect(JSON.parse(githubCall[1].body).body).toContain(
-      `/api/upload/file?key=${encodeURIComponent(imageKey)}`,
+      `/api/upload/file/${imageKey}?exp=`,
     )
   })
 })

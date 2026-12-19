@@ -118,7 +118,8 @@ export function createApp() {
     })
     app.use('/api/auth/login', loginLimiter)
     app.use('/api/auth/refresh', loginLimiter)
-    app.use('/api/upload', uploadLimiter)
+    app.post('/api/upload', uploadLimiter)
+    app.post('/api/upload/illustration', uploadLimiter)
     app.post('/api/feedback', feedbackLimiter)
     app.use('/api/moderation', moderationLimiter)
   }

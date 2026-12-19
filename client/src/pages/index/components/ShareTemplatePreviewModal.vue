@@ -76,7 +76,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { Template } from '../../../../../shared/types'
-import { getTemplate } from '@/services/api'
+import { getTemplate, resolveApiUrl } from '@/services/api'
 import { useAppStore } from '@/stores'
 
 const props = defineProps<{
@@ -102,10 +102,14 @@ const orderedCells = computed(() => {
   const byPos = new Map(current.cells.map((cell) => [cell.position, cell]))
   return Array.from({ length: total }, (_, position) => {
     const found = byPos.get(position)
+    const rawUrl = found?.imageUrl ?? ''
+    const imageUrl = rawUrl && rawUrl.startsWith('/') && !rawUrl.startsWith('/static/')
+      ? resolveApiUrl(rawUrl)
+      : rawUrl
     return {
       position,
       title: found?.title ?? '',
-      imageUrl: found?.imageUrl ?? '',
+      imageUrl,
     }
   })
 })

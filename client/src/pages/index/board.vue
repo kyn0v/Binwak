@@ -75,8 +75,8 @@
             <view class="cell-frame" :class="{ 'cell-completed': cell.completed && !isEditMode && Boolean(cellPhotoSrc(cell)) }">
               <view class="cell-media">
                 <image v-if="cellPhotoSrc(cell) && !isEditMode" :src="cellPhotoSrc(cell)" class="cell-photo" mode="aspectFill" />
-                <view v-else-if="cell.illustrationUrl && !isEditMode" class="cell-illust-fit" :class="{ 'cell-illust-grayscale': !cell.completed }">
-                  <image :src="cell.illustrationUrl" class="cell-illust-img" mode="aspectFit" />
+                <view v-else-if="cellIllustSrc(cell) && !isEditMode" class="cell-illust-fit" :class="{ 'cell-illust-grayscale': !cell.completed }">
+                  <image :src="cellIllustSrc(cell)" class="cell-illust-img" mode="aspectFit" />
                 </view>
                 <view v-else class="cell-placeholder"><text class="cell-text">{{ cell.title || '待设置' }}</text></view>
               </view>
@@ -86,7 +86,7 @@
               <view v-if="cellPhotoSrc(cell) && cell.title && !isEditMode" class="cell-label cell-label-photo">
                 <text class="cell-label-text">{{ cell.title }}</text>
               </view>
-              <view v-else-if="cell.illustrationUrl && cell.title && !isEditMode" class="cell-label cell-label-illust">
+              <view v-else-if="cellIllustSrc(cell) && cell.title && !isEditMode" class="cell-label cell-label-illust">
                 <text class="cell-label-text cell-label-text-illust">{{ cell.title }}</text>
               </view>
 
@@ -167,7 +167,7 @@
 import { computed, onMounted, ref, watch, type Ref } from 'vue'
 import { DEFAULT_GRID_SIZE, GRID_SIZE_OPTIONS, PRESET_PACKS, TITLE_MAX_LEN } from '../../../../shared/constants'
 import type { TemplateSharePayload } from '@/platform'
-import { updateBoard } from '@/services/api'
+import { resolveApiUrl, updateBoard } from '@/services/api'
 import { useAppStore, type CachedCell } from '@/stores'
 import { useCardStyle } from './cardStyles'
 import type { CellLike } from './cardStyles/types'
@@ -265,8 +265,8 @@ const gridStyle = computed(() => {
 })
 
 const exportCells = computed<CellLike[]>(() => displayCells.value.map((c) => ({
-  position: c.position, title: c.title, localPath: c.localPhotoPath, imagePath: c.imageUrl,
-  illustrationUrl: c.illustrationUrl, completed: c.completed, note: c.note, locationName: c.locationName,
+  position: c.position, title: c.title, localPath: c.localPhotoPath, imagePath: resolveRenderUrl(c.imageUrl),
+  illustrationUrl: resolveRenderUrl(c.illustrationUrl), completed: c.completed, note: c.note, locationName: c.locationName,
 })))
 const exportShowArtwork = computed(() => true)
 
@@ -290,8 +290,18 @@ function toast(title: string, icon: 'none' | 'success' = 'none'): void {
 function notifyQueueFull(): void {
   toast('待同步队列已满，请先联网同步')
 }
+function resolveRenderUrl(url?: string): string {
+  if (!url) return ''
+  if (url.startsWith('/') && !url.startsWith('/static/')) {
+    return resolveApiUrl(url)
+  }
+  return url
+}
 function cellPhotoSrc(cell: CachedCell): string {
-  return cell.localPhotoPath || cell.imageUrl || ''
+  return cell.localPhotoPath || resolveRenderUrl(cell.imageUrl)
+}
+function cellIllustSrc(cell: CachedCell): string {
+  return resolveRenderUrl(cell.illustrationUrl)
 }
 function goToBoards(): void {
   uni.navigateTo({ url: '/pages/boards/boards' })
@@ -534,7 +544,9 @@ watch([() => appStore.activeBoardId.value, () => appStore.bingoLines.value], ([b
 })
 
 watch(displayCells, (cells) => {
-  const urls = cells.flatMap((c) => [c.illustrationUrl, c.imageUrl]).filter((u): u is string => Boolean(u))
+  const urls = cells
+    .flatMap((c) => [cellIllustSrc(c), resolveRenderUrl(c.imageUrl)])
+    .filter((u): u is string => Boolean(u))
   if (urls.length > 0) preWarmLocalPaths(urls)
 })
 

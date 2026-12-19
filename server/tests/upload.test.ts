@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vites
 import { createApp } from '../src/app'
 import { config } from '../src/config'
 import { checkImage, checkImageSync } from '../src/services/moderation'
+import { signLocalFileUrl } from '../src/services/storage'
 import {
   createTestUser,
   authHeader,
@@ -92,7 +93,7 @@ describe('Upload API', () => {
     const fileName: string = res.body.data.fileName
     const signedUrl: string = res.body.data.url
     expect(fileName).toMatch(/^photos\/u\d+\/[0-9a-f]{32}\.jpg$/)
-    expect(signedUrl).toContain(`/api/upload/file?key=${encodeURIComponent(fileName)}&exp=`)
+    expect(signedUrl).toContain(`/api/upload/file/${fileName}?exp=`)
     expect(checkImageSync).toHaveBeenCalledTimes(1)
     expect(checkImage).not.toHaveBeenCalled()
 
@@ -100,11 +101,14 @@ describe('Upload API', () => {
     const directRes = await api().get(`/uploads/${fileName}`)
     expect(directRes.status).toBe(404)
 
-    // Unsigned or tampered signed-file requests must be rejected
-    const unsignedRes = await api().get(`/api/upload/file?key=${encodeURIComponent(fileName)}`)
+    // Unsigned, tampered, or expired signed-file requests must be rejected
+    const unsignedRes = await api().get(`/api/upload/file/${fileName}`)
     expect(unsignedRes.status).toBe(403)
     const forgedRes = await api().get(`${signedUrl.slice(0, -4)}0000`)
     expect(forgedRes.status).toBe(403)
+    const expiredUrl = signLocalFileUrl(fileName, -10)
+    const expiredRes = await api().get(expiredUrl)
+    expect(expiredRes.status).toBe(403)
 
     // Valid signed URL serves the uploaded photo
     const signedRes = await api().get(signedUrl)
@@ -139,7 +143,7 @@ describe('Upload API', () => {
     const cell = detail.body.data.cells[0]
     expect(cell.completed).toBe(true)
     expect(cell.imageName).toBe(res.body.data.fileName)
-    expect(cell.imageUrl).toContain(`/api/upload/file?key=${encodeURIComponent(res.body.data.fileName)}&exp=`)
+    expect(cell.imageUrl).toContain(`/api/upload/file/${res.body.data.fileName}?exp=`)
     expect((await api().get(cell.imageUrl)).status).toBe(200)
   })
 

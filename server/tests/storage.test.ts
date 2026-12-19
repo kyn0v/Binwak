@@ -27,18 +27,22 @@ describe('local signed URLs', () => {
     expect(isPublicStorageKey('photos/u1/checkin.jpg')).toBe(false)
   })
 
-  it('signs and verifies private keys and rejects tampered or expired tokens', () => {
-    const key = 'photos/u7/sample.jpg'
+  it('signs and verifies private keys with path-based URLs and rejects tampered or expired tokens', () => {
+    const key = 'photos/u7/b12/sample.jpg'
     const url = signLocalFileUrl(key, 60)
     const parsed = new URL(url, 'http://localhost')
     const exp = parsed.searchParams.get('exp') || ''
     const sig = parsed.searchParams.get('sig') || ''
 
-    expect(parsed.pathname).toBe('/api/upload/file')
-    expect(parsed.searchParams.get('key')).toBe(key)
+    expect(parsed.pathname).toBe('/api/upload/file/photos/u7/b12/sample.jpg')
+    expect(parsed.searchParams.get('key')).toBeNull()
     expect(verifyLocalFileSignature(key, exp, sig)).toBe(true)
-    expect(verifyLocalFileSignature('photos/u8/sample.jpg', exp, sig)).toBe(false)
+    expect(verifyLocalFileSignature('photos/u8/b12/sample.jpg', exp, sig)).toBe(false)
     expect(verifyLocalFileSignature(key, exp, '0'.repeat(64))).toBe(false)
     expect(verifyLocalFileSignature(key, exp, sig, Number(exp) + 1)).toBe(false)
+
+    // Distinct keys produce distinct pathnames (before ?) so query-stripping caches never collide
+    const otherUrl = signLocalFileUrl('photos/u7/b12/other.jpg', 60)
+    expect(url.split('?')[0]).not.toBe(otherUrl.split('?')[0])
   })
 })

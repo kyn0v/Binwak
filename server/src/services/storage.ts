@@ -73,6 +73,7 @@ export function assertPathContained(rootDir: string, key: string): string {
 }
 
 const LOCAL_SIGNED_URL_TTL_SECONDS = 3600
+const LOCAL_FILE_HMAC_DOMAIN = 'local-file-v1'
 
 /**
  * Public asset prefixes that may be served directly under `/uploads/<prefix>`.
@@ -88,9 +89,13 @@ export function signLocalFileUrl(key: string, ttlSeconds = LOCAL_SIGNED_URL_TTL_
   const exp = Math.floor(Date.now() / 1000) + ttlSeconds
   const sig = crypto
     .createHmac('sha256', config.jwt.secret)
-    .update(`${key}:${exp}`)
+    .update(`${LOCAL_FILE_HMAC_DOMAIN}:${key}:${exp}`)
     .digest('hex')
-  return `/api/upload/file?key=${encodeURIComponent(key)}&exp=${exp}&sig=${sig}`
+  const encodedKey = key
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/')
+  return `/api/upload/file/${encodedKey}?exp=${exp}&sig=${sig}`
 }
 
 export function verifyLocalFileSignature(
@@ -113,7 +118,7 @@ export function verifyLocalFileSignature(
   }
   const expected = crypto
     .createHmac('sha256', config.jwt.secret)
-    .update(`${key}:${exp}`)
+    .update(`${LOCAL_FILE_HMAC_DOMAIN}:${key}:${exp}`)
     .digest('hex')
   const expectedBuf = Buffer.from(expected, 'hex')
   const actualBuf = Buffer.from(sigRaw, 'hex')

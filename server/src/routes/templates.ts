@@ -599,7 +599,7 @@ router.post('/:id/use', authMiddleware, (req: AuthRequest, res: Response) => {
   // Get template (active public or unlisted)
   const template = db
     .prepare("SELECT * FROM templates WHERE id = ? AND status = 'active'")
-    .get(templateId) as { id: number; user_id: number; title: string; grid_size: number; visibility: string; share_token: string | null } | undefined
+    .get(templateId) as { id: number; user_id: number; title: string; grid_size: number; visibility: TemplateVisibility; share_token: string | null } | undefined
 
   if (!template) {
     res.status(404).json({ success: false, error: '模板不存在' })
