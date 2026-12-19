@@ -80,7 +80,7 @@ describe('Upload API', () => {
     expect(res.status).toBe(401)
   })
 
-  it('uploads an image file', async () => {
+  it('uploads an image file and protects private local photos behind signed URLs', async () => {
     const { token } = createTestUser()
     const res = await api()
       .post('/api/upload')
@@ -89,11 +89,26 @@ describe('Upload API', () => {
 
     expect(res.status).toBe(200)
     expect(res.body.success).toBe(true)
-    expect(res.body.data.fileName).toMatch(/^photos\/u\d+\/[0-9a-f]{32}\.jpg$/)
-    expect(res.body.data.url).toMatch(/^\/uploads\//)
-    expect(res.body.data.url).toBe(`/uploads/${res.body.data.fileName}`)
+    const fileName: string = res.body.data.fileName
+    const signedUrl: string = res.body.data.url
+    expect(fileName).toMatch(/^photos\/u\d+\/[0-9a-f]{32}\.jpg$/)
+    expect(signedUrl).toContain(`/api/upload/file?key=${encodeURIComponent(fileName)}&exp=`)
     expect(checkImageSync).toHaveBeenCalledTimes(1)
     expect(checkImage).not.toHaveBeenCalled()
+
+    // Direct static /uploads/photos/* access must be blocked
+    const directRes = await api().get(`/uploads/${fileName}`)
+    expect(directRes.status).toBe(404)
+
+    // Unsigned or tampered signed-file requests must be rejected
+    const unsignedRes = await api().get(`/api/upload/file?key=${encodeURIComponent(fileName)}`)
+    expect(unsignedRes.status).toBe(403)
+    const forgedRes = await api().get(`${signedUrl.slice(0, -4)}0000`)
+    expect(forgedRes.status).toBe(403)
+
+    // Valid signed URL serves the uploaded photo
+    const signedRes = await api().get(signedUrl)
+    expect(signedRes.status).toBe(200)
   })
 
   it('uploads image and auto-completes cell when boardId + position given', async () => {
@@ -124,7 +139,8 @@ describe('Upload API', () => {
     const cell = detail.body.data.cells[0]
     expect(cell.completed).toBe(true)
     expect(cell.imageName).toBe(res.body.data.fileName)
-    expect(cell.imageUrl).toBe(res.body.data.url)
+    expect(cell.imageUrl).toContain(`/api/upload/file?key=${encodeURIComponent(res.body.data.fileName)}&exp=`)
+    expect((await api().get(cell.imageUrl)).status).toBe(200)
   })
 
   it('returns 400 when no file is attached', async () => {

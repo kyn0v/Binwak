@@ -1,10 +1,16 @@
 import crypto from 'crypto'
 import path from 'path'
 import { Router, Request, Response } from 'express'
+import { config } from '../config'
 import { getDb } from '../db/database'
 import { authMiddleware } from '../middleware/auth'
 import { asyncRoute } from '../middleware/asyncRoute'
-import { getStorage, validateStorageKey } from '../services/storage'
+import {
+  assertPathContained,
+  getStorage,
+  validateStorageKey,
+  verifyLocalFileSignature,
+} from '../services/storage'
 import {
   ImageUploadError,
   cleanupUploadedFile,
@@ -15,6 +21,42 @@ import { deleteUnreferencedMedia } from '../services/mediaReferences'
 import type { UploadResponse, ApiResponse } from '../../../shared/types'
 
 const router = Router()
+
+// GET /api/upload/file?key=...&exp=...&sig=...
+// Serves private local-storage files (e.g. photos/) only when accompanied by a
+// valid, non-expired HMAC signature issued by LocalDriver.getImageUrl().
+// Mounted before authMiddleware so WeChat <image src> can load signed URLs
+// without Authorization headers while unsigned/forged requests are rejected.
+router.get('/file', (req: Request, res: Response): void => {
+  const key = typeof req.query.key === 'string' ? req.query.key : ''
+  const exp = typeof req.query.exp === 'string' ? req.query.exp : ''
+  const sig = typeof req.query.sig === 'string' ? req.query.sig : ''
+
+  if (!key || !exp || !sig || !verifyLocalFileSignature(key, exp, sig)) {
+    res.status(403).json({ success: false, error: '无效或已过期的访问凭证' } as ApiResponse)
+    return
+  }
+
+  let filePath: string
+  try {
+    validateStorageKey(key)
+    filePath = assertPathContained(config.uploadDir, key)
+  } catch {
+    res.status(400).json({ success: false, error: 'key 不合法' } as ApiResponse)
+    return
+  }
+
+  res.setHeader('Cache-Control', 'private, max-age=300')
+  res.sendFile(filePath, (err) => {
+    if (err && !res.headersSent) {
+      const status = (err as NodeJS.ErrnoException).code === 'ENOENT' ? 404 : 500
+      res.status(status).json({
+        success: false,
+        error: status === 404 ? '文件不存在' : '读取文件失败',
+      } as ApiResponse)
+    }
+  })
+})
 
 router.use(authMiddleware)
 

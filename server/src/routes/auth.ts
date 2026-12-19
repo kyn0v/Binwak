@@ -11,17 +11,40 @@ import type { LoginRequest, LoginResponse, ProfileResponse, UpdateProfileRequest
 
 const router = Router()
 
-const STARTER_TEMPLATE_ID = 2 // Nice Try I — comes with cell illustrations bundled
+const PREFERRED_STARTER_TEMPLATE_TITLE = 'Nice Try I'
+
+/**
+ * Resolve the starter template deterministically without relying on a hardcoded
+ * auto-increment primary key: prefer the canonical starter title ("Nice Try I"),
+ * then any pinned active public template, then the oldest active public template
+ * that actually has cells.
+ */
+function findStarterTemplate(
+  db: ReturnType<typeof getDb>,
+): { id: number; title: string; grid_size: number } | undefined {
+  return db
+    .prepare(`
+      SELECT t.id, t.title, t.grid_size
+      FROM templates t
+      WHERE t.status = 'active'
+        AND t.visibility = 'public'
+        AND EXISTS (SELECT 1 FROM template_cells tc WHERE tc.template_id = t.id)
+      ORDER BY
+        CASE WHEN t.title = ? THEN 0 ELSE 1 END,
+        t.is_pinned DESC,
+        t.id ASC
+      LIMIT 1
+    `)
+    .get(PREFERRED_STARTER_TEMPLATE_TITLE) as { id: number; title: string; grid_size: number } | undefined
+}
 
 /**
  * Create an initial active board for a brand-new user, sourced from the
- * configured starter template (Nice Try I). Best-effort: callers should
- * swallow errors so login still succeeds even if seeding fails.
+ * resolved starter template. Best-effort: callers should swallow errors so
+ * login still succeeds even if seeding fails.
  */
 function seedStarterBoard(db: ReturnType<typeof getDb>, userId: number): void {
-  const template = db
-    .prepare("SELECT id, title, grid_size FROM templates WHERE id = ? AND status = 'active'")
-    .get(STARTER_TEMPLATE_ID) as { id: number; title: string; grid_size: number } | undefined
+  const template = findStarterTemplate(db)
   if (!template) return
 
   const cells = db

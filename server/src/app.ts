@@ -1,4 +1,5 @@
 import express from 'express'
+import path from 'path'
 import cors from 'cors'
 import helmet from 'helmet'
 import morgan from 'morgan'
@@ -80,8 +81,10 @@ export function createApp() {
   app.use(express.json({ limit: '100kb' }))
   app.use(express.urlencoded({ extended: true, limit: '100kb' }))
 
-  // Static files: uploaded images
-  app.use('/uploads', express.static(config.uploadDir))
+  // Static files: only expose public asset prefixes directly. Private check-in
+  // photos (`photos/`) are served via signed temporary URLs at /api/upload/file.
+  app.use('/uploads/illustrations', express.static(path.join(config.uploadDir, 'illustrations')))
+  app.use('/uploads/templates', express.static(path.join(config.uploadDir, 'templates')))
 
   // ---------- Rate limits for sensitive endpoints (skipped in test) ----------
   if (config.nodeEnv !== 'test') {
