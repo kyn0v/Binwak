@@ -51,22 +51,6 @@ export interface BoardDetail extends Board {
   cells: Cell[]
 }
 
-// ---------- Word bank ----------
-export interface WordBankItem {
-  id: number
-  word: string
-  sortOrder: number
-}
-
-// ---------- Illustration ----------
-export interface Illustration {
-  id: number
-  word: string
-  imagePath: string   // OSS key
-  imageUrl?: string   // resolved URL
-  createdAt: string
-}
-
 // ---------- API request/response ----------
 
 // POST /api/auth/login
@@ -119,11 +103,6 @@ export interface UpdateCellsRequest {
     locationName?: string
     clearPhoto?: boolean
   }[]
-}
-
-// POST /api/wordbank/batch
-export interface UpdateWordBankRequest {
-  words: string[]
 }
 
 // POST /api/upload

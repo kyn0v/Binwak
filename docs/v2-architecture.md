@@ -10,7 +10,8 @@
 | Wave 1 | #209 | 已合并 | V2 Schema、迁移（`0002_v2_schema.sql`）、共享契约与 `ENABLE_PLAZA` |
 | Wave 2 | #210 | 已合并 | 后端 V2 服务、客户端 Platform 适配层与 Read Cache + Bounded Outbox |
 | Wave 3 | #211 | 已合并 | UI 拆解、短笔记/地点打卡、灵感词包、UGC 配图、P2P 分享与拍立得导出 |
-| Wave 4 | 进行中 | 实现中 | 本机 Admin CLI、废弃表/路由下线（`0003_drop_legacy_tables.sql`）与 E2E V2 适配（待微信开发者工具最终可视化与 E2E 验收） |
+| Wave 4 | #212 / #213 | 已合并 | 本机 Admin CLI、废弃表/路由下线（`0003_drop_legacy_tables.sql`）、微信开发者工具 E2E 验收与 `mp-weixin` 运行时修复 |
+| V2 加固 | #214–#218 | 已合并 | 本地私有照片路径签名下载与 `shareToken`、生产审核 fail-closed 与孤儿配图 GC（`gc-media`）、有状态 Refresh Token 轮换与注销、Outbox 4xx 防队头阻塞与 Store 作用域释放、V1 遗留类型/开关清理 |
 
 ---
 
