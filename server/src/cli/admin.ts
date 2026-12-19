@@ -5,13 +5,16 @@
  * commands intended for local / SSH execution only.
  */
 import type { Database } from 'better-sqlite3'
+import { config } from '../config'
 import { closeDb, getDb } from '../db/database'
+import { collectOrphanedShareableMedia } from '../services/mediaReferences'
 import { getStorage, type StorageDriver } from '../services/storage'
 import { deleteUserCascade, getSystemStats, listUsers } from '../services/userService'
 
 export interface AdminCommandDeps {
   db?: Database
   storage?: StorageDriver
+  uploadDir?: string
 }
 
 export interface AdminCommandResult {
@@ -41,6 +44,7 @@ const USAGE = [
   '  show-template <id>                                           Set template status to active',
   '  pin-template <id>                                            Pin template (is_pinned = 1)',
   '  unpin-template <id>                                          Unpin template (is_pinned = 0)',
+  '  gc-media [--grace-hours N] [--dry-run]                       Delete unreferenced illustrations/ & templates/ older than grace period (default 24h)',
   '  help                                                         Show this help message',
 ].join('\n')
 
@@ -257,6 +261,35 @@ export async function runAdminCommand(
       const parsedId = parsePositiveInt(rest[0], 'template id')
       if (!parsedId.ok) return { exitCode: 1, output: `Error: ${parsedId.error}` }
       return updateTemplatePinned(resolveDb(deps), parsedId.value, false)
+    }
+
+    case 'gc-media': {
+      let graceHours = 24
+      let dryRun = false
+      for (let i = 0; i < rest.length; i++) {
+        const flag = rest[i]
+        if (flag === '--dry-run') {
+          dryRun = true
+        } else if (flag === '--grace-hours') {
+          const parsed = parseNonNegativeInt(rest[++i], '--grace-hours')
+          if (!parsed.ok) return { exitCode: 1, output: `Error: ${parsed.error}` }
+          graceHours = parsed.value
+        } else {
+          return { exitCode: 1, output: `Error: Unknown option "${flag}" for gc-media` }
+        }
+      }
+      if (deps?.uploadDir === undefined && config.storage.driver !== 'local') {
+        return {
+          exitCode: 1,
+          output: `Error: gc-media only supports the local storage driver (current STORAGE_DRIVER="${config.storage.driver}").`,
+        }
+      }
+      const uploadDir = deps?.uploadDir ?? config.uploadDir
+      const summary = await collectOrphanedShareableMedia(resolveDb(deps), uploadDir, {
+        graceMs: graceHours * 60 * 60 * 1000,
+        dryRun,
+      })
+      return { exitCode: 0, output: JSON.stringify(summary, null, 2) }
     }
 
     default:

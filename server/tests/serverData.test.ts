@@ -7,7 +7,12 @@ import { createApp } from '../src/app'
 import { config } from '../src/config'
 import { getDb } from '../src/db/database'
 import { getStorage } from '../src/services/storage'
-import { deleteUnreferencedMedia } from '../src/services/mediaReferences'
+import {
+  LEGACY_URL_REFERENCES_SQL,
+  collectOrphanedShareableMedia,
+  deleteUnreferencedMedia,
+  isMediaKeyReferenced,
+} from '../src/services/mediaReferences'
 import { checkText } from '../src/services/moderation'
 import {
   authHeader,
@@ -188,6 +193,103 @@ describe('durable board media', () => {
 
     const served = await api().get(`/uploads/${illuKey}`).expect(200)
     expect(served.body.toString()).toBe('unreferenced illustration')
+  })
+
+  it('collectOrphanedShareableMedia removes stale orphans while retaining recent and referenced files', async () => {
+    const db = getDb()
+    const user = createTestUser()
+    const board = db.prepare('INSERT INTO boards (user_id) VALUES (?)').run(user.userId)
+
+    const referencedKey = 'illustrations/referenced.jpg'
+    const recentOrphanKey = 'illustrations/recent-orphan.jpg'
+    const staleOrphanKey = 'templates/t9/stale-orphan.jpg'
+
+    await writeMedia(referencedKey, 'ref')
+    await writeMedia(recentOrphanKey, 'recent')
+    await writeMedia(staleOrphanKey, 'stale')
+
+    db.prepare('INSERT INTO cells (board_id, position, illustration_path) VALUES (?, 0, ?)').run(board.lastInsertRowid, referencedKey)
+
+    const nowMs = Date.now()
+    const oldTime = new Date(nowMs - 48 * 60 * 60 * 1000)
+    await fs.utimes(path.join(mediaDir, referencedKey), oldTime, oldTime)
+    await fs.utimes(path.join(mediaDir, staleOrphanKey), oldTime, oldTime)
+
+    expect(isMediaKeyReferenced(db, referencedKey)).toBe(true)
+    expect(isMediaKeyReferenced(db, staleOrphanKey)).toBe(false)
+
+    // Dry run reports stale orphan without deleting it
+    const dry = await collectOrphanedShareableMedia(db, mediaDir, { graceMs: 24 * 60 * 60 * 1000, dryRun: true, nowMs })
+    expect(dry).toMatchObject({ scanned: 3, retainedReferenced: 1, retainedRecent: 1, deleted: 1, deletedKeys: [staleOrphanKey], dryRun: true })
+    expect(await fs.readFile(path.join(mediaDir, staleOrphanKey), 'utf8')).toBe('stale')
+
+    // Actual run deletes only stale orphan
+    const actual = await collectOrphanedShareableMedia(db, mediaDir, { graceMs: 24 * 60 * 60 * 1000, dryRun: false, nowMs })
+    expect(actual).toMatchObject({ scanned: 3, retainedReferenced: 1, retainedRecent: 1, deleted: 1, deletedKeys: [staleOrphanKey], dryRun: false })
+    expect(await fs.readFile(path.join(mediaDir, referencedKey), 'utf8')).toBe('ref')
+    expect(await fs.readFile(path.join(mediaDir, recentOrphanKey), 'utf8')).toBe('recent')
+    await expect(fs.stat(path.join(mediaDir, staleOrphanKey))).rejects.toThrow()
+  })
+
+  it('isMediaKeyReferenced legacy URL fallback query uses covering B-tree indexes instead of full table scans', () => {
+    const db = getDb()
+    const plan = db
+      .prepare(`EXPLAIN QUERY PLAN ${LEGACY_URL_REFERENCES_SQL}`)
+      .all() as Array<{ detail: string }>
+
+    const details = plan.map((row) => row.detail)
+    expect(details.some((d) => /\bSCAN\b/.test(d))).toBe(false)
+    expect(details.some((d) => d.includes('SEARCH') && d.includes('USING COVERING INDEX idx_cells_image_name'))).toBe(true)
+    expect(details.some((d) => d.includes('SEARCH') && d.includes('USING COVERING INDEX idx_cells_illustration_path'))).toBe(true)
+    expect(details.some((d) => d.includes('SEARCH') && d.includes('USING COVERING INDEX idx_template_cells_image_path'))).toBe(true)
+  })
+
+  it('collectOrphanedShareableMedia ignores ENOENT from concurrent deletes during stat and unlink', async () => {
+    const db = getDb()
+    const statGoneKey = 'illustrations/gone-before-stat.jpg'
+    const unlinkGoneKey = 'templates/t9/gone-before-unlink.jpg'
+    const survivingOrphanKey = 'templates/t9/still-there.jpg'
+
+    await writeMedia(statGoneKey, 'vanishes before stat')
+    await writeMedia(unlinkGoneKey, 'vanishes before unlink')
+    await writeMedia(survivingOrphanKey, 'still there')
+
+    const nowMs = Date.now()
+    const oldTime = new Date(nowMs - 48 * 60 * 60 * 1000)
+    for (const key of [statGoneKey, unlinkGoneKey, survivingOrphanKey]) {
+      await fs.utimes(path.join(mediaDir, key), oldTime, oldTime)
+    }
+
+    const enoent = Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' })
+    const origStat = fs.stat.bind(fs)
+    const origUnlink = fs.unlink.bind(fs)
+    const statSpy = vi.spyOn(fs, 'stat').mockImplementation(async (target, ...args) => {
+      if (String(target).endsWith(statGoneKey)) throw enoent
+      return origStat(target, ...(args as []))
+    })
+    const unlinkSpy = vi.spyOn(fs, 'unlink').mockImplementation(async (target) => {
+      if (String(target).endsWith(unlinkGoneKey)) throw enoent
+      return origUnlink(target)
+    })
+
+    try {
+      const result = await collectOrphanedShareableMedia(db, mediaDir, {
+        graceMs: 24 * 60 * 60 * 1000,
+        dryRun: false,
+        nowMs,
+      })
+      expect(result).toEqual({
+        scanned: 2,
+        retainedReferenced: 0,
+        retainedRecent: 0,
+        deleted: 1,
+        deletedKeys: [survivingOrphanKey],
+        dryRun: false,
+      })
+    } finally {
+      statSpy.mockRestore()
+      unlinkSpy.mockRestore()
+    }
   })
 
   it('clones illustrations and completion even without a server photo or when copying a photo fails', async () => {

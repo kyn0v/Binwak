@@ -92,6 +92,8 @@ describe('Upload API', () => {
     expect(res.body.data.fileName).toMatch(/^photos\/u\d+\/[0-9a-f]{32}\.jpg$/)
     expect(res.body.data.url).toMatch(/^\/uploads\//)
     expect(res.body.data.url).toBe(`/uploads/${res.body.data.fileName}`)
+    expect(checkImageSync).toHaveBeenCalledTimes(1)
+    expect(checkImage).not.toHaveBeenCalled()
   })
 
   it('uploads image and auto-completes cell when boardId + position given', async () => {
@@ -255,7 +257,7 @@ describe('Upload API', () => {
 
   describe('POST /api/upload/illustration', () => {
     it('uploads UGC cell artwork with moderation and returns illustrationPath + illustrationUrl', async () => {
-      const { token, userId, openid } = createTestUser()
+      const { token, userId } = createTestUser()
 
       const res = await api()
         .post('/api/upload/illustration')
@@ -269,7 +271,7 @@ describe('Upload API', () => {
       )
       expect(res.body.data.illustrationUrl).toBe(`/uploads/${res.body.data.illustrationPath}`)
       expect(checkImageSync).toHaveBeenCalledTimes(1)
-      expect(checkImage).toHaveBeenCalledWith(openid, res.body.data.illustrationUrl, 4)
+      expect(checkImage).not.toHaveBeenCalled()
 
       const served = await api().get(res.body.data.illustrationUrl)
       expect(served.status).toBe(200)
@@ -288,6 +290,29 @@ describe('Upload API', () => {
       expect(res.status).toBe(400)
       expect(res.body.success).toBe(false)
       expect(res.body.error).toContain('不合规')
+      expect(checkImageSync).toHaveBeenCalledTimes(1)
+      expect(checkImage).not.toHaveBeenCalled()
+      expect(await listFilesRecursive(config.uploadDir)).toEqual(beforeFiles)
+    })
+
+    it('returns 503 when moderation service is unavailable (fail-closed) and cleans up files', async () => {
+      const { token } = createTestUser()
+      const beforeFiles = await listFilesRecursive(config.uploadDir)
+      vi.mocked(checkImageSync).mockResolvedValueOnce({
+        pass: false,
+        suggest: 'review',
+        error: 'WeChat API timeout',
+      })
+
+      const res = await api()
+        .post('/api/upload/illustration')
+        .set('Authorization', authHeader(token))
+        .attach('image', TINY_JPEG, 'unavailable.jpg')
+
+      expect(res.status).toBe(503)
+      expect(res.body.success).toBe(false)
+      expect(res.body.error).toBe('内容审核服务暂不可用，请稍后重试')
+      expect(checkImageSync).toHaveBeenCalledTimes(1)
       expect(checkImage).not.toHaveBeenCalled()
       expect(await listFilesRecursive(config.uploadDir)).toEqual(beforeFiles)
     })
