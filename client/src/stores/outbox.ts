@@ -633,13 +633,27 @@ export function createOutbox(options: CreateOutboxOptions): Outbox {
             continue
           }
 
+          // Non-retryable 4xx client errors (e.g. 400 validation/moderation, 403, 413, 422)
+          // must not head-of-line block valid operations queued behind them.
+          const isPermanentClientError =
+            status !== undefined &&
+            status >= 400 &&
+            status < 500 &&
+            status !== 408 &&
+            status !== 429
+
           const current = ops.find((item) => item.id === nextOp.id)
           if (current) {
-            current.retries += 1
+            current.retries = isPermanentClientError
+              ? MAX_OUTBOX_RETRIES
+              : current.retries + 1
             current.lastError = getErrorMessage(error)
             persist()
           }
           failed += 1
+          if (isPermanentClientError) {
+            continue
+          }
           break
         }
       }

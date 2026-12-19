@@ -953,3 +953,69 @@ describe('Scenario 10: Preset pack fill, pickInspirationWord, and countBingoLine
     expect(store.bingoLines.value).toBe(4)
   })
 })
+
+describe('Scenario 11: Permanent 4xx non-blocking & accurate boardStore enqueue error reasons', () => {
+  it('marks permanent 4xx errors as failed without head-of-line blocking subsequent ops', async () => {
+    const harness = createFakePlatform(true)
+    const { api, spies } = createFakeApi([makeBoardDetail({ id: 1, gridSize: 3 })])
+    const outbox = createOutbox('acct-4xx', harness.platform)
+
+    outbox.enqueueCellUpdate(1, 0, { title: '违规内容' })
+    outbox.enqueueCellUpdate(1, 1, { title: '正常内容' })
+
+    spies.updateBoardCells.mockRejectedValueOnce(
+      Object.assign(new Error('内容未通过安全审核'), { status: 400 }),
+    )
+
+    const result = await outbox.flush(api)
+    expect(result).toEqual({
+      processed: 1,
+      failed: 1,
+      remaining: 1,
+      stoppedOnAuth: false,
+      stoppedOnOffline: false,
+    })
+
+    const remaining = outbox.list()
+    expect(remaining).toHaveLength(1)
+    expect(remaining[0]?.kind).toBe('cell.update')
+    if (remaining[0]?.kind === 'cell.update') {
+      expect(remaining[0].position).toBe(0)
+      expect(remaining[0].retries).toBe(MAX_OUTBOX_RETRIES)
+      expect(remaining[0].lastError).toContain('内容未通过安全审核')
+    }
+  })
+
+  it('returns accurate error reasons instead of queue_full when board or cell is missing', async () => {
+    const harness = createFakePlatform(false)
+    const { api } = createFakeApi([makeBoardDetail({ id: 1, gridSize: 3 })])
+    const store = createBoardStore({
+      accountKey: 'acct-reasons',
+      api,
+      platform: harness.platform,
+    })
+
+    expect(store.updateCell(0, { title: '无卡片' })).toEqual({
+      ok: false,
+      reason: 'no_active_board',
+    })
+    expect(store.updateActiveBoardMeta({ title: '无卡片' })).toEqual({
+      ok: false,
+      reason: 'no_active_board',
+    })
+    expect(await store.unmarkCell(0)).toEqual({
+      ok: false,
+      reason: 'no_active_board',
+    })
+
+    await store.refreshFromServer()
+    expect(store.updateCell(99, { title: '越界格子' })).toEqual({
+      ok: false,
+      reason: 'cell_not_found',
+    })
+    expect(await store.unmarkCell(-1)).toEqual({
+      ok: false,
+      reason: 'cell_not_found',
+    })
+  })
+})

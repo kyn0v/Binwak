@@ -333,10 +333,10 @@ export function createBoardStore(options: CreateBoardStoreOptions): BoardStore {
 
   function updateCell(position: number, patch: CellUpdatePatch): OutboxEnqueueResult {
     const board = getActiveCachedBoard()
-    if (!board) return { ok: false, reason: 'queue_full' }
+    if (!board) return { ok: false, reason: 'no_active_board' }
 
     const cell = findOrCreateCell(board, position)
-    if (!cell) return { ok: false, reason: 'queue_full' }
+    if (!cell) return { ok: false, reason: 'cell_not_found' }
 
     const result = outbox.enqueueCellUpdate(board.id, position, patch)
     if (!result.ok) return result
@@ -366,10 +366,10 @@ export function createBoardStore(options: CreateBoardStoreOptions): BoardStore {
     meta?: { note?: string; locationName?: string },
   ): Promise<OutboxEnqueueResult> {
     const board = getActiveCachedBoard()
-    if (!board) return { ok: false, reason: 'queue_full' }
+    if (!board) return { ok: false, reason: 'no_active_board' }
 
     const cell = findOrCreateCell(board, position)
-    if (!cell) return { ok: false, reason: 'queue_full' }
+    if (!cell) return { ok: false, reason: 'cell_not_found' }
 
     const persistedPath = await platform.media.persistFile(tempFilePath)
     const result = await outbox.enqueuePhotoUpload(board.id, position, persistedPath, meta)
@@ -397,10 +397,10 @@ export function createBoardStore(options: CreateBoardStoreOptions): BoardStore {
 
   async function unmarkCell(position: number): Promise<OutboxEnqueueResult> {
     const board = getActiveCachedBoard()
-    if (!board) return { ok: false, reason: 'queue_full' }
+    if (!board) return { ok: false, reason: 'no_active_board' }
 
     const cell = findOrCreateCell(board, position)
-    if (!cell) return { ok: false, reason: 'queue_full' }
+    if (!cell) return { ok: false, reason: 'cell_not_found' }
 
     const isPendingLocalOnly =
       Boolean(cell.pendingUpload) && !cell.imageName && !cell.imageUrl
@@ -437,7 +437,7 @@ export function createBoardStore(options: CreateBoardStoreOptions): BoardStore {
 
   function updateActiveBoardMeta(patch: BoardMetaPatch): OutboxEnqueueResult {
     const board = getActiveCachedBoard()
-    if (!board) return { ok: false, reason: 'queue_full' }
+    if (!board) return { ok: false, reason: 'no_active_board' }
 
     const result = outbox.enqueueBoardMeta(board.id, patch)
     if (!result.ok) return result

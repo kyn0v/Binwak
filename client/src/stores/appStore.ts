@@ -166,13 +166,23 @@ function createAppStoreInstance(): InternalAppStoreHandle {
   const storedShowBadge = safeStorageGet<boolean>(STORAGE_KEYS.POLAROID_SHOW_BADGE)
   const showPolaroidBadge = ref<boolean>(storedShowBadge !== false)
 
-  const activeStore = shallowRef<BoardStore>(
-    createBoardStore({
-      accountKey: currentAccountKey,
-      api: syncApi,
-      platform: getPlatform(),
-    }),
-  )
+  function createScopedBoardStore(accountKey: string): {
+    store: BoardStore
+    scope: ReturnType<typeof effectScope>
+  } {
+    const scope = effectScope(true)
+    const store = scope.run(() =>
+      createBoardStore({
+        accountKey,
+        api: syncApi,
+        platform: getPlatform(),
+      }),
+    )!
+    return { store, scope }
+  }
+
+  let activeStoreHandle = createScopedBoardStore(currentAccountKey)
+  const activeStore = shallowRef<BoardStore>(activeStoreHandle.store)
 
   let unsubscribeNetwork: (() => void) | null = null
   let unsubscribeAuth: (() => void) | null = null
@@ -181,11 +191,9 @@ function createAppStoreInstance(): InternalAppStoreHandle {
     const nextKey = accountKeyForUser(nextUserId)
     if (nextKey === currentAccountKey) return
     currentAccountKey = nextKey
-    activeStore.value = createBoardStore({
-      accountKey: nextKey,
-      api: syncApi,
-      platform: getPlatform(),
-    })
+    activeStoreHandle.scope.stop()
+    activeStoreHandle = createScopedBoardStore(nextKey)
+    activeStore.value = activeStoreHandle.store
     activeStore.value.hydrateFromCache()
   }
 
@@ -574,6 +582,7 @@ function createAppStoreInstance(): InternalAppStoreHandle {
       selectBoard,
     },
     dispose() {
+      activeStoreHandle.scope.stop()
       if (unsubscribeNetwork) {
         unsubscribeNetwork()
         unsubscribeNetwork = null
