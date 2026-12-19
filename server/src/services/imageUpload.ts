@@ -10,7 +10,7 @@ import path from 'path'
 import multer from 'multer'
 import { config } from '../config'
 import { cleanupFiles, prepareImageForStorage } from './imageProcessing'
-import { checkImage, checkImageSync } from './moderation'
+import { checkImageSync } from './moderation'
 import { getStorage } from './storage'
 
 const ACCEPTED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif']
@@ -160,12 +160,6 @@ export async function processAndStoreImage(
     const url = storageDriver.getImageUrl(storageResult.key)
     const ext = path.extname(preparedImage.fileName).toLowerCase()
     const contentType = EXT_TO_CONTENT_TYPE[ext] || 'image/jpeg'
-
-    if (options.openid) {
-      checkImage(options.openid, url, 4).catch((err) => {
-        console.warn('[Upload] Image moderation submission failed:', err?.message)
-      })
-    }
 
     return {
       storageKey: storageResult.key,
