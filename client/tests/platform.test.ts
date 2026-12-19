@@ -463,7 +463,7 @@ describe('mp-weixin media adapter', () => {
 })
 
 describe('mp-weixin share adapter', () => {
-  it('builds the expected template share payload with and without imageUrl', () => {
+  it('builds the expected template share payload with and without shareToken and imageUrl', () => {
     const { share } = getPlatform()
 
     expect(
@@ -478,13 +478,25 @@ describe('mp-weixin share adapter', () => {
 
     expect(
       share.buildTemplateSharePayload({
+        templateId: 42,
+        title: '周末咖啡馆漫游',
+        shareToken: 'tok_abc+123',
+      }),
+    ).toEqual({
+      title: '一起玩「周末咖啡馆漫游」城市漫步 Bingo',
+      path: '/pages/index/index?shareTemplateId=42&shareToken=tok_abc%2B123',
+    })
+
+    expect(
+      share.buildTemplateSharePayload({
         templateId: 7,
         title: '老街寻宝',
+        shareToken: 'deadbeef01234567',
         imageUrl: 'https://cdn.example.com/share.png',
       }),
     ).toEqual({
       title: '一起玩「老街寻宝」城市漫步 Bingo',
-      path: '/pages/index/index?shareTemplateId=7',
+      path: '/pages/index/index?shareTemplateId=7&shareToken=deadbeef01234567',
       imageUrl: 'https://cdn.example.com/share.png',
     })
   })

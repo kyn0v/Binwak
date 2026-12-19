@@ -7,6 +7,7 @@ import {
   type BoundTestServer,
 } from './helpers'
 import { ensureSystemAdminUser, getDb } from '../src/db/database'
+import { config } from '../src/config'
 
 vi.mock('../src/services/moderation', () => ({
   checkText: vi.fn().mockResolvedValue({ pass: true, suggest: 'pass', label: 100 }),
@@ -382,7 +383,7 @@ describe('Templates API', () => {
       expect(res.body.data.useCount).toBe(0)
     })
 
-    it('supports unlisted visibility: hidden from Plaza list, readable by id, usable with sourceTemplateId', async () => {
+    it('supports unlisted visibility: hidden from Plaza list, requires shareToken for non-owner read/use, usable with sourceTemplateId', async () => {
       const { token: creatorToken } = createTestUser('unlisted-creator')
       const { token: friendToken } = createTestUser('unlisted-friend')
 
@@ -393,23 +394,44 @@ describe('Templates API', () => {
 
       expect(createRes.status).toBe(201)
       expect(createRes.body.data.visibility).toBe('unlisted')
+      expect(typeof createRes.body.data.shareToken).toBe('string')
+      expect(createRes.body.data.shareToken.length).toBeGreaterThanOrEqual(16)
       const templateId = createRes.body.data.id
+      const shareToken = createRes.body.data.shareToken as string
 
       // Excluded from public Plaza list
       const listRes = await api().get('/api/templates')
       expect(listRes.status).toBe(200)
       expect(listRes.body.data.templates.some((t: any) => t.id === templateId)).toBe(false)
 
-      // Readable directly via GET /api/templates/:id
-      const detailRes = await api().get(`/api/templates/${templateId}`)
+      // Blocked without shareToken for anonymous/non-owner callers (prevents ID enumeration)
+      const noTokenDetailRes = await api().get(`/api/templates/${templateId}`)
+      expect(noTokenDetailRes.status).toBe(404)
+
+      const badTokenUseRes = await api()
+        .post(`/api/templates/${templateId}/use`)
+        .set('Authorization', authHeader(friendToken))
+        .send({ token: 'wrong-token' })
+      expect(badTokenUseRes.status).toBe(404)
+
+      // Owner can read directly without passing shareToken
+      const ownerDetailRes = await api()
+        .get(`/api/templates/${templateId}`)
+        .set('Authorization', authHeader(creatorToken))
+      expect(ownerDetailRes.status).toBe(200)
+      expect(ownerDetailRes.body.data.shareToken).toBe(shareToken)
+
+      // Readable directly via GET /api/templates/:id?token=...
+      const detailRes = await api().get(`/api/templates/${templateId}?token=${encodeURIComponent(shareToken)}`)
       expect(detailRes.status).toBe(200)
       expect(detailRes.body.data.title).toBe('好友私密分享卡')
       expect(detailRes.body.data.visibility).toBe('unlisted')
 
-      // Usable via POST /api/templates/:id/use and persists sourceTemplateId + consistent Board fields
+      // Usable via POST /api/templates/:id/use with shareToken and persists sourceTemplateId + consistent Board fields
       const useRes = await api()
         .post(`/api/templates/${templateId}/use`)
         .set('Authorization', authHeader(friendToken))
+        .send({ token: shareToken })
       expect(useRes.status).toBe(201)
       expect(useRes.body.data.sourceTemplateId).toBe(templateId)
       expect(useRes.body.data.isFavorite).toBe(false)
@@ -422,6 +444,48 @@ describe('Templates API', () => {
         .set('Authorization', authHeader(creatorToken))
         .send(make3x3({ title: '非法可见性', visibility: 'secret' }))
       expect(badVis.status).toBe(400)
+    })
+
+    it('gates public Plaza endpoints with 403 when ENABLE_PLAZA is disabled while preserving unlisted P2P share', async () => {
+      const { token: creatorToken } = createTestUser('plaza-gate-creator')
+      const { token: friendToken } = createTestUser('plaza-gate-friend')
+      const prevEnablePlaza = config.features.enablePlaza
+      ;(config.features as { enablePlaza: boolean }).enablePlaza = false
+
+      try {
+        const listRes = await api().get('/api/templates')
+        expect(listRes.status).toBe(403)
+
+        const mineRes = await api()
+          .get('/api/templates/mine')
+          .set('Authorization', authHeader(creatorToken))
+        expect(mineRes.status).toBe(403)
+
+        const pubRes = await api()
+          .post('/api/templates')
+          .set('Authorization', authHeader(creatorToken))
+          .send(make3x3({ title: '尝试发广场', visibility: 'public' }))
+        expect(pubRes.status).toBe(403)
+
+        // Unlisted P2P snapshot remains fully operational
+        const unlistedRes = await api()
+          .post('/api/templates')
+          .set('Authorization', authHeader(creatorToken))
+          .send(make3x3({ title: '好友分享卡', visibility: 'unlisted' }))
+        expect(unlistedRes.status).toBe(201)
+        const { id, shareToken } = unlistedRes.body.data
+
+        const detailRes = await api().get(`/api/templates/${id}?token=${encodeURIComponent(shareToken)}`)
+        expect(detailRes.status).toBe(200)
+
+        const useRes = await api()
+          .post(`/api/templates/${id}/use`)
+          .set('Authorization', authHeader(friendToken))
+          .send({ token: shareToken })
+        expect(useRes.status).toBe(201)
+      } finally {
+        ;(config.features as { enablePlaza: boolean }).enablePlaza = prevEnablePlaza
+      }
     })
 
     it('snapshots UGC cells[].illustrationPath directly without legacy illustrations table and rejects unsafe keys', async () => {
@@ -448,6 +512,7 @@ describe('Templates API', () => {
       const useRes = await api()
         .post(`/api/templates/${createRes.body.data.id}/use`)
         .set('Authorization', authHeader(userToken))
+        .send({ token: createRes.body.data.shareToken })
       expect(useRes.status).toBe(201)
       expect(useRes.body.data.cells[0].illustrationPath).toBe('illustrations/u1/ugc-art.png')
       expect(useRes.body.data.cells[1].illustrationPath).toBe('templates/t9/snap.jpg')

@@ -35,8 +35,8 @@
         <view class="artwork-row">
           <view class="artwork-preview">
             <image
-              v-if="cell.illustrationUrl"
-              :src="cell.illustrationUrl"
+              v-if="artworkPreviewSrc"
+              :src="artworkPreviewSrc"
               class="artwork-image"
               mode="aspectFit"
             />
@@ -77,8 +77,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { CELL_TITLE_MAX_LEN, PRESET_PACKS } from '../../../../../shared/constants'
+import { resolveApiUrl } from '@/services/api'
 import { useAppStore, type CachedCell } from '@/stores'
 import { chooseSquareImage, cropImageToSquare } from '../imageTools'
 
@@ -100,6 +101,12 @@ const emit = defineEmits<{
 const appStore = useAppStore()
 const titleDraft = ref('')
 const pickingArtwork = ref(false)
+
+const artworkPreviewSrc = computed(() => {
+  const url = props.cell?.illustrationUrl
+  if (!url) return ''
+  return url.startsWith('/') && !url.startsWith('/static/') ? resolveApiUrl(url) : url
+})
 
 watch(
   () => [props.visible, props.cell?.position, props.cell?.title] as const,

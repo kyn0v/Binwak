@@ -8,7 +8,8 @@
           :capsule-top="capsuleTop"
           :capsule-right-rpx="capsuleRightRpx"
           :share-template-id="pendingShareTemplateId"
-          @clearshare="pendingShareTemplateId = null"
+          :share-token="pendingShareToken"
+          @clearshare="pendingShareTemplateId = null; pendingShareToken = null"
         />
       </view>
       <view v-if="ENABLE_PLAZA && currentTab === 'plaza'" class="tab-pane">
@@ -114,6 +115,7 @@ const pageReady = ref(false)
 const onboarded = ref(false)
 const showOnboarding = ref(false)
 const pendingShareTemplateId = ref<number | null>(null)
+const pendingShareToken = ref<string | null>(null)
 
 const safeAreaBottom = ref(0)
 const capsuleTop = ref(0)
@@ -156,6 +158,8 @@ onLoad((options) => {
   const shareTemplateId = parsePositiveInt(options?.shareTemplateId)
   if (shareTemplateId !== null) {
     pendingShareTemplateId.value = shareTemplateId
+    const rawToken = typeof options?.shareToken === 'string' ? options.shareToken.trim() : ''
+    pendingShareToken.value = rawToken || null
     currentTab.value = 'index'
   }
 })

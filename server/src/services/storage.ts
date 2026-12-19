@@ -7,6 +7,7 @@
  * Note: OSS driver requires `ali-oss` package:
  *   npm install ali-oss @types/ali-oss
  */
+import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import { config } from '../config'
@@ -71,6 +72,62 @@ export function assertPathContained(rootDir: string, key: string): string {
   return resolved
 }
 
+const LOCAL_SIGNED_URL_TTL_SECONDS = 3600
+const LOCAL_FILE_HMAC_DOMAIN = 'local-file-v1'
+
+/**
+ * Public asset prefixes that may be served directly under `/uploads/<prefix>`.
+ * Private check-in photos (`photos/`) are intentionally excluded so they require
+ * a time-limited HMAC signature when running on the local storage driver.
+ */
+export function isPublicStorageKey(key: string): boolean {
+  return key.startsWith('illustrations/') || key.startsWith('templates/')
+}
+
+export function signLocalFileUrl(key: string, ttlSeconds = LOCAL_SIGNED_URL_TTL_SECONDS): string {
+  validateStorageKey(key)
+  const exp = Math.floor(Date.now() / 1000) + ttlSeconds
+  const sig = crypto
+    .createHmac('sha256', config.jwt.secret)
+    .update(`${LOCAL_FILE_HMAC_DOMAIN}:${key}:${exp}`)
+    .digest('hex')
+  const encodedKey = key
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/')
+  return `/api/upload/file/${encodedKey}?exp=${exp}&sig=${sig}`
+}
+
+export function verifyLocalFileSignature(
+  key: string,
+  expRaw: string,
+  sigRaw: string,
+  nowSec = Math.floor(Date.now() / 1000),
+): boolean {
+  try {
+    validateStorageKey(key)
+  } catch {
+    return false
+  }
+  if (!/^\d+$/.test(expRaw) || !/^[0-9a-f]{64}$/i.test(sigRaw)) {
+    return false
+  }
+  const exp = Number(expRaw)
+  if (!Number.isSafeInteger(exp) || exp < nowSec) {
+    return false
+  }
+  const expected = crypto
+    .createHmac('sha256', config.jwt.secret)
+    .update(`${LOCAL_FILE_HMAC_DOMAIN}:${key}:${exp}`)
+    .digest('hex')
+  const expectedBuf = Buffer.from(expected, 'hex')
+  const actualBuf = Buffer.from(sigRaw, 'hex')
+  if (expectedBuf.length !== actualBuf.length) {
+    return false
+  }
+  return crypto.timingSafeEqual(expectedBuf, actualBuf)
+}
+
 // ── Local storage driver ──
 export class LocalDriver implements StorageDriver {
   private resolveTargetPath(key: string): string {
@@ -122,9 +179,14 @@ export class LocalDriver implements StorageDriver {
     return `/uploads/${key}`
   }
 
-  // Local files are always served as plain paths.
+  // Public asset prefixes (`illustrations/`, `templates/`) are served directly
+  // under `/uploads/`; private keys (`photos/`, etc.) receive a time-limited
+  // HMAC-signed URL handled by GET /api/upload/file.
   getImageUrl(key: string): string {
-    return this.getUrl(key)
+    if (isPublicStorageKey(key)) {
+      return this.getUrl(key)
+    }
+    return signLocalFileUrl(key)
   }
 }
 

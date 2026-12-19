@@ -129,12 +129,19 @@ function baselineV2Columns(db: Database.Database, applied: Set<string>): void {
   ])
 }
 
+function baselineTemplateShareToken(db: Database.Database, applied: Set<string>): void {
+  baselineExistingColumns(db, applied, '0004_template_share_token', '0004', [
+    { table: 'templates', name: 'share_token', type: 'TEXT', notnull: 0, defaultValues: ['NULL', null] },
+  ])
+}
+
 /** Apply all pending migrations in order. Throws on the first failure. */
 export function runMigrations(db: Database.Database): void {
   ensureMigrationsTable(db)
   const applied = appliedVersions(db)
   baselineLegacyDb(db, applied)
   baselineV2Columns(db, applied)
+  baselineTemplateShareToken(db, applied)
 
   const record = db.prepare('INSERT INTO schema_migrations (version) VALUES (?)')
 

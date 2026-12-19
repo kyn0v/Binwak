@@ -23,9 +23,9 @@
             mode="aspectFill"
             @tap="previewCurrentPhoto"
           />
-          <view v-else-if="cell.illustrationUrl" class="media-illust-wrap">
+          <view v-else-if="illustrationSrc" class="media-illust-wrap">
             <image
-              :src="cell.illustrationUrl"
+              :src="illustrationSrc"
               class="media-illust"
               :class="{ 'media-illust-gray': !cell.completed }"
               mode="aspectFit"
@@ -112,6 +112,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { LOCATION_MAX_LEN, NOTE_MAX_LEN } from '../../../../../shared/constants'
+import { resolveApiUrl } from '@/services/api'
 import type { CachedCell } from '@/stores'
 import { chooseSquareImage, cropImageToSquare } from '../imageTools'
 
@@ -140,7 +141,16 @@ const noteDraft = ref('')
 const locationDraft = ref('')
 const picking = ref(false)
 
-const photoSrc = computed(() => props.cell?.localPhotoPath || props.cell?.imageUrl || '')
+function resolveRenderUrl(url?: string): string {
+  if (!url) return ''
+  if (url.startsWith('/') && !url.startsWith('/static/')) {
+    return resolveApiUrl(url)
+  }
+  return url
+}
+
+const photoSrc = computed(() => props.cell?.localPhotoPath || resolveRenderUrl(props.cell?.imageUrl))
+const illustrationSrc = computed(() => resolveRenderUrl(props.cell?.illustrationUrl))
 
 const statusLabel = computed(() => {
   if (!props.cell) return ''

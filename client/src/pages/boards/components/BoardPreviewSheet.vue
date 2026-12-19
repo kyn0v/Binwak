@@ -119,7 +119,13 @@ const progressPercent = computed(() => {
 })
 
 function resolveUploadUrl(directUrl?: string, key?: string): string | undefined {
-  return directUrl || (key ? resolveApiUrl(`/uploads/${key}`) : undefined)
+  if (directUrl) {
+    return directUrl.startsWith('/static/') ? directUrl : resolveApiUrl(directUrl)
+  }
+  if (!key || key.startsWith('photos/')) {
+    return undefined
+  }
+  return resolveApiUrl(`/uploads/${key}`)
 }
 
 const normalizedCells = computed<NormalizedPreviewCell[]>(() => {

@@ -185,12 +185,14 @@ describe('migration runner', () => {
     expect(columns(db, 'cells')).toContain('note')
     expect(columns(db, 'cells')).toContain('location_name')
     expect(columns(db, 'templates')).toContain('visibility')
+    expect(columns(db, 'templates')).toContain('share_token')
 
     const applied = db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as { version: string }[]
     expect(applied.map((r) => r.version)).toEqual([
       '0001_add_user_and_template_columns',
       '0002_v2_columns',
       '0003_drop_legacy_tables',
+      '0004_template_share_token',
     ])
     expect(tables(db)).not.toContain('illustrations')
     expect(tables(db)).not.toContain('word_banks')
@@ -208,6 +210,7 @@ describe('migration runner', () => {
       '0001_add_user_and_template_columns',
       '0002_v2_columns',
       '0003_drop_legacy_tables',
+      '0004_template_share_token',
     ])
     db.close()
   })
@@ -227,11 +230,12 @@ describe('migration runner', () => {
       '0001_add_user_and_template_columns',
       '0002_v2_columns',
       '0003_drop_legacy_tables',
+      '0004_template_share_token',
     ])
     db.close()
   })
 
-  it('baselines a fresh schema.sql DB for both 0001 and 0002 and runs 0003 idempotently', () => {
+  it('baselines a fresh schema.sql DB for 0001, 0002, and 0004 and runs 0003 idempotently', () => {
     const db = new Database(':memory:')
     const schema = fs.readFileSync(path.resolve(__dirname, '../src/db/schema.sql'), 'utf-8')
     db.exec(schema)
@@ -244,6 +248,7 @@ describe('migration runner', () => {
       '0001_add_user_and_template_columns',
       '0002_v2_columns',
       '0003_drop_legacy_tables',
+      '0004_template_share_token',
     ])
     expect(tables(db)).not.toContain('word_banks')
     expect(tables(db)).not.toContain('illustrations')
@@ -320,6 +325,63 @@ describe('migration runner', () => {
       '0001_add_user_and_template_columns',
       '0002_v2_columns',
       '0003_drop_legacy_tables',
+      '0004_template_share_token',
+    ])
+    db.close()
+  })
+
+  it('applies 0004_template_share_token: adds share_token column, backfills existing unlisted templates, leaves public templates null, and creates unique index', () => {
+    const db = new Database(':memory:')
+    db.exec(createV1SchemaSql())
+    // Simulate a DB already at 0003 (has visibility column, no share_token yet)
+    db.exec("ALTER TABLE boards ADD COLUMN source_template_id INTEGER DEFAULT NULL REFERENCES templates(id) ON DELETE SET NULL")
+    db.exec("ALTER TABLE cells ADD COLUMN note TEXT NOT NULL DEFAULT ''")
+    db.exec("ALTER TABLE cells ADD COLUMN location_name TEXT NOT NULL DEFAULT ''")
+    db.exec("ALTER TABLE templates ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public'")
+    db.exec('DROP TABLE word_banks')
+    db.exec('DROP TABLE illustrations')
+    db.exec(`
+      CREATE TABLE schema_migrations (
+        version TEXT PRIMARY KEY,
+        applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )
+    `)
+    db.prepare("INSERT INTO schema_migrations (version) VALUES ('0001_add_user_and_template_columns'), ('0002_v2_columns'), ('0003_drop_legacy_tables')").run()
+
+    const userId = db
+      .prepare("INSERT INTO users (openid, nickname) VALUES ('u-0004', 'Tester')")
+      .run().lastInsertRowid as number
+    const publicId = db
+      .prepare("INSERT INTO templates (user_id, title, grid_size, visibility) VALUES (?, '公开模板', 3, 'public')")
+      .run(userId).lastInsertRowid as number
+    const unlistedId1 = db
+      .prepare("INSERT INTO templates (user_id, title, grid_size, visibility) VALUES (?, '私密模板1', 3, 'unlisted')")
+      .run(userId).lastInsertRowid as number
+    const unlistedId2 = db
+      .prepare("INSERT INTO templates (user_id, title, grid_size, visibility) VALUES (?, '私密模板2', 3, 'unlisted')")
+      .run(userId).lastInsertRowid as number
+
+    runMigrations(db)
+    expect(() => runMigrations(db)).not.toThrow()
+
+    expect(columns(db, 'templates')).toContain('share_token')
+    expect(indexes(db)).toContain('idx_templates_share_token')
+
+    const pubRow = db.prepare('SELECT share_token FROM templates WHERE id = ?').get(publicId) as { share_token: string | null }
+    const unlisted1 = db.prepare('SELECT share_token FROM templates WHERE id = ?').get(unlistedId1) as { share_token: string | null }
+    const unlisted2 = db.prepare('SELECT share_token FROM templates WHERE id = ?').get(unlistedId2) as { share_token: string | null }
+
+    expect(pubRow.share_token).toBeNull()
+    expect(unlisted1.share_token).toMatch(/^[0-9a-f]{32}$/)
+    expect(unlisted2.share_token).toMatch(/^[0-9a-f]{32}$/)
+    expect(unlisted1.share_token).not.toBe(unlisted2.share_token)
+
+    const applied = db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as { version: string }[]
+    expect(applied.map((r) => r.version)).toEqual([
+      '0001_add_user_and_template_columns',
+      '0002_v2_columns',
+      '0003_drop_legacy_tables',
+      '0004_template_share_token',
     ])
     db.close()
   })

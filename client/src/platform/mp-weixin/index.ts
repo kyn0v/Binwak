@@ -514,10 +514,11 @@ function createMediaAdapter(): MediaAdapter {
 
 function createShareAdapter(): ShareAdapter {
   return {
-    buildTemplateSharePayload({ templateId, title, imageUrl }) {
+    buildTemplateSharePayload({ templateId, title, shareToken, imageUrl }) {
+      const tokenQuery = shareToken ? `&shareToken=${encodeURIComponent(shareToken)}` : ''
       const payload: TemplateSharePayload = {
         title: `一起玩「${title}」城市漫步 Bingo`,
-        path: `/pages/index/index?shareTemplateId=${templateId}`,
+        path: `/pages/index/index?shareTemplateId=${templateId}${tokenQuery}`,
       }
       if (imageUrl !== undefined) {
         payload.imageUrl = imageUrl

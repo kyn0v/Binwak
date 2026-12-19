@@ -76,11 +76,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { Template } from '../../../../../shared/types'
-import { getTemplate } from '@/services/api'
+import { getTemplate, resolveApiUrl } from '@/services/api'
 import { useAppStore } from '@/stores'
 
 const props = defineProps<{
   templateId: number | null
+  shareToken?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -101,10 +102,14 @@ const orderedCells = computed(() => {
   const byPos = new Map(current.cells.map((cell) => [cell.position, cell]))
   return Array.from({ length: total }, (_, position) => {
     const found = byPos.get(position)
+    const rawUrl = found?.imageUrl ?? ''
+    const imageUrl = rawUrl && rawUrl.startsWith('/') && !rawUrl.startsWith('/static/')
+      ? resolveApiUrl(rawUrl)
+      : rawUrl
     return {
       position,
       title: found?.title ?? '',
-      imageUrl: found?.imageUrl ?? '',
+      imageUrl,
     }
   })
 })
@@ -120,7 +125,7 @@ async function loadTemplate(): Promise<void> {
   loading.value = true
   errorMessage.value = ''
   try {
-    template.value = await getTemplate(id)
+    template.value = await getTemplate(id, props.shareToken ?? undefined)
   } catch (err) {
     template.value = null
     errorMessage.value = err instanceof Error && err.message ? err.message : '无法加载该分享词卡'
@@ -130,7 +135,7 @@ async function loadTemplate(): Promise<void> {
 }
 
 watch(
-  () => props.templateId,
+  () => [props.templateId, props.shareToken],
   () => {
     void loadTemplate()
   },
@@ -148,7 +153,11 @@ async function onImport(): Promise<void> {
         return
       }
     }
-    const created = await appStore.importSharedTemplate(template.value.id)
+    const created = await appStore.importSharedTemplate(
+      template.value.id,
+      undefined,
+      props.shareToken ?? undefined,
+    )
     emit('imported', created.id, created.title)
   } catch (err) {
     uni.showToast({

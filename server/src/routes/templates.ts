@@ -1,7 +1,9 @@
 /**
  * Template marketplace & P2P share snapshot API routes
  */
+import crypto from 'crypto'
 import { Router, Request, Response } from 'express'
+import { config } from '../config'
 import { getDb, SYSTEM_ADMIN_DISPLAY_NAME } from '../db/database'
 import { asyncRoute } from '../middleware/asyncRoute'
 import { authMiddleware, optionalAuth, AuthRequest } from '../middleware/auth'
@@ -34,6 +36,39 @@ const VALID_VISIBILITIES = new Set<TemplateVisibility>(['unlisted', 'public'])
 
 function isValidVisibility(value: unknown): value is TemplateVisibility {
   return typeof value === 'string' && VALID_VISIBILITIES.has(value as TemplateVisibility)
+}
+
+function requirePlazaEnabled(res: Response): boolean {
+  if (!config.features.enablePlaza) {
+    res.status(403).json({ success: false, error: '模板广场暂未开放' })
+    return false
+  }
+  return true
+}
+
+function hasValidShareToken(expected: string | null | undefined, provided: unknown): boolean {
+  if (!expected || typeof provided !== 'string' || !provided) return false
+  const expectedBuf = Buffer.from(expected, 'utf8')
+  const providedBuf = Buffer.from(provided, 'utf8')
+  if (expectedBuf.length !== providedBuf.length) return false
+  return crypto.timingSafeEqual(expectedBuf, providedBuf)
+}
+
+function checkTemplateAccess(
+  row: { user_id: number; visibility: TemplateVisibility; share_token?: string | null },
+  currentUserId: number | undefined,
+  providedToken: unknown,
+): 'ok' | 'not_found' | 'plaza_disabled' {
+  if (row.visibility === 'unlisted') {
+    if (currentUserId !== undefined && currentUserId === row.user_id) {
+      return 'ok'
+    }
+    return hasValidShareToken(row.share_token, providedToken) ? 'ok' : 'not_found'
+  }
+  if (!config.features.enablePlaza && currentUserId !== row.user_id) {
+    return 'plaza_disabled'
+  }
+  return 'ok'
 }
 
 // ── Helper: read cells from template_cells table ──
@@ -116,6 +151,7 @@ function getAuthorNames(db: ReturnType<typeof getDb>, userIds: number[]): Map<nu
 
 // ── GET /api/templates/publish-quota ──
 router.get('/publish-quota', authMiddleware, (req: AuthRequest, res: Response) => {
+  if (!requirePlazaEnabled(res)) return
   const db = getDb()
   const userId = req.user!.userId
 
@@ -143,6 +179,7 @@ router.get('/publish-quota', authMiddleware, (req: AuthRequest, res: Response) =
 
 // ── GET /api/templates/mine - current user's templates ──
 router.get('/mine', authMiddleware, (req: AuthRequest, res: Response) => {
+  if (!requirePlazaEnabled(res)) return
   const db = getDb()
   const userId = req.user!.userId
 
@@ -193,6 +230,7 @@ router.get('/mine', authMiddleware, (req: AuthRequest, res: Response) => {
 
 // ── GET /api/templates - public plaza list ──
 router.get('/', optionalAuth, (req: Request, res: Response) => {
+  if (!requirePlazaEnabled(res)) return
   const db = getDb()
   const currentUserId = (req as AuthRequest).user?.userId
 
@@ -305,6 +343,16 @@ router.get('/:id', optionalAuth, (req: Request, res: Response) => {
     return
   }
 
+  const access = checkTemplateAccess(row, currentUserId, req.query.token)
+  if (access === 'not_found') {
+    res.status(404).json({ success: false, error: '模板不存在' })
+    return
+  }
+  if (access === 'plaza_disabled') {
+    res.status(403).json({ success: false, error: '模板广场暂未开放' })
+    return
+  }
+
   const favoriteSet = getUserFavoriteSet(db, currentUserId, [templateId])
   const authorNames = getAuthorNames(db, [row.user_id])
   const rawCells = getTemplateCells(db, templateId)
@@ -325,6 +373,7 @@ router.get('/:id', optionalAuth, (req: Request, res: Response) => {
     cells,
     category: row.category || undefined,
     visibility: row.visibility,
+    shareToken: row.visibility === 'unlisted' ? (row.share_token || undefined) : undefined,
     isPinned: !!row.is_pinned,
     favoriteCount: row.favorite_count,
     isFavorite: favoriteSet.has(row.id),
@@ -356,6 +405,8 @@ router.post('/', authMiddleware, asyncRoute(async (req: AuthRequest, res: Respon
     }
     visibility = rawVisibility
   }
+
+  if (visibility === 'public' && !requirePlazaEnabled(res)) return
 
   const { title, description, gridSize, cells, category } = parsed.value
 
@@ -419,15 +470,17 @@ router.post('/', authMiddleware, asyncRoute(async (req: AuthRequest, res: Respon
     return
   }
 
+  const shareToken = visibility === 'unlisted' ? crypto.randomBytes(16).toString('hex') : null
+
   let templateId: number
   try {
     const createTemplate = db.transaction(() => {
       const result = db
         .prepare(`
-          INSERT INTO templates (user_id, title, description, grid_size, category, visibility)
-          VALUES (?, ?, ?, ?, ?, ?)
+          INSERT INTO templates (user_id, title, description, grid_size, category, visibility, share_token)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
         `)
-        .run(userId, title.trim(), description || '', gridSize, safeCategory, visibility)
+        .run(userId, title.trim(), description || '', gridSize, safeCategory, visibility, shareToken)
 
       const id = Number(result.lastInsertRowid)
       saveTemplateCells(db, id, sanitizedCells)
@@ -462,6 +515,7 @@ router.post('/', authMiddleware, asyncRoute(async (req: AuthRequest, res: Respon
     })),
     category: row.category || undefined,
     visibility: row.visibility,
+    shareToken: row.visibility === 'unlisted' ? (row.share_token || undefined) : undefined,
     isPinned: false,
     favoriteCount: 0,
     isFavorite: false,
@@ -477,6 +531,7 @@ router.post('/', authMiddleware, asyncRoute(async (req: AuthRequest, res: Respon
 
 // ── POST /api/templates/:id/favorite - toggle favorite (auth required) ──
 router.post('/:id/favorite', authMiddleware, (req: AuthRequest, res: Response) => {
+  if (!requirePlazaEnabled(res)) return
   const db = getDb()
   const userId = req.user!.userId
   const templateId = parseInt(req.params.id as string)
@@ -544,10 +599,20 @@ router.post('/:id/use', authMiddleware, (req: AuthRequest, res: Response) => {
   // Get template (active public or unlisted)
   const template = db
     .prepare("SELECT * FROM templates WHERE id = ? AND status = 'active'")
-    .get(templateId) as { id: number; title: string; grid_size: number } | undefined
+    .get(templateId) as { id: number; user_id: number; title: string; grid_size: number; visibility: TemplateVisibility; share_token: string | null } | undefined
 
   if (!template) {
     res.status(404).json({ success: false, error: '模板不存在' })
+    return
+  }
+
+  const access = checkTemplateAccess(template, userId, req.body?.token ?? req.query.token)
+  if (access === 'not_found') {
+    res.status(404).json({ success: false, error: '模板不存在' })
+    return
+  }
+  if (access === 'plaza_disabled') {
+    res.status(403).json({ success: false, error: '模板广场暂未开放' })
     return
   }
 

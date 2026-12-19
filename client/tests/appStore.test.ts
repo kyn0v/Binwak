@@ -89,9 +89,9 @@ function createFakePlatform(initialOnline = true): FakePlatformHarness {
       saveImageToAlbum: vi.fn(async () => ({ ok: true as const })),
     },
     share: {
-      buildTemplateSharePayload: ({ templateId, title, imageUrl }) => ({
+      buildTemplateSharePayload: ({ templateId, title, shareToken, imageUrl }) => ({
         title,
-        path: `/pages/index/index?shareTemplateId=${templateId}`,
+        path: `/pages/index/index?shareTemplateId=${templateId}${shareToken ? `&shareToken=${encodeURIComponent(shareToken)}` : ''}`,
         ...(imageUrl ? { imageUrl } : {}),
       }),
     },
@@ -356,6 +356,7 @@ describe('useAppStore', () => {
           authorNickname: 'Tester',
           usageCount: 0,
           visibility: 'unlisted',
+          shareToken: 'share-tok-88',
           isOfficial: false,
           isFavorite: false,
           createdAt: '2026-01-03T12:00:00.000Z',
@@ -402,11 +403,11 @@ describe('useAppStore', () => {
     expect(result.templateId).toBe(88)
     expect(result.sharePayload).toEqual({
       title: '周末扫街卡',
-      path: '/pages/index/index?shareTemplateId=88',
+      path: '/pages/index/index?shareTemplateId=88&shareToken=share-tok-88',
     })
   })
 
-  it('importSharedTemplate(id) calls useTemplate and selects the newly created board', async () => {
+  it('importSharedTemplate(id, title, shareToken) calls useTemplate with shareToken and selects the newly created board', async () => {
     setSessionTokens('access-token-1', 'refresh-token-1')
 
     const existing = makeServerBoardDetail(10, 3, '旧卡片')
@@ -419,6 +420,7 @@ describe('useAppStore', () => {
 
     const serverBoards = new Map<number, BoardDetail>([[existing.id, existing]])
     let useTemplateRequestCount = 0
+    let capturedUseBody: { title?: string; token?: string } | undefined
 
     harness.requestMock.mockImplementation(async (options) => {
       const path = requestPath(options.url)
@@ -426,8 +428,8 @@ describe('useAppStore', () => {
 
       if (path === '/api/templates/42/use' && method === 'POST') {
         useTemplateRequestCount += 1
-        const body = options.data as { title?: string } | undefined
-        const boardToCreate = body?.title ? { ...imported, title: body.title } : imported
+        capturedUseBody = options.data as { title?: string; token?: string } | undefined
+        const boardToCreate = capturedUseBody?.title ? { ...imported, title: capturedUseBody.title } : imported
         serverBoards.set(boardToCreate.id, boardToCreate)
         return okResponse(boardToCreate)
       }
@@ -448,9 +450,10 @@ describe('useAppStore', () => {
     })
 
     const store = useAppStore()
-    const created = await store.importSharedTemplate(42, '我的副本')
+    const created = await store.importSharedTemplate(42, '我的副本', 'share-tok-42')
 
     expect(useTemplateRequestCount).toBe(1)
+    expect(capturedUseBody).toEqual({ title: '我的副本', token: 'share-tok-42' })
     expect(created.id).toBe(55)
     expect(created.title).toBe('我的副本')
     expect(store.activeBoardId.value).toBe(55)

@@ -15,6 +15,7 @@ import { roundRect, loadCanvasImage, wrapText } from './cardStyles/helpers'
 import { EXPORT_CANVAS_SIZE } from '@/config/limits'
 import { STORAGE_KEYS } from '@/config/storageKeys'
 import { getPlatform, type SaveToAlbumResult } from '@/platform'
+import { resolveApiUrl } from '@/services/api'
 import { safeGet } from '@/utils/safeStorage'
 
 export const MAX_LOCAL_PATH_CACHE_SIZE = 60
@@ -113,10 +114,18 @@ function cacheKey(url: string): string {
   return idx >= 0 ? url.substring(0, idx) : url
 }
 
+function resolveRemoteUrl(src: string): string {
+  if (src.startsWith('/') && !src.startsWith('/static/')) {
+    return resolveApiUrl(src)
+  }
+  return src
+}
+
 /** Download a remote URL to local temp file (hits HTTP cache if already downloaded by <image>) */
 function resolveLocalPath(src: string): Promise<string> {
-  if (!src.startsWith('http')) return Promise.resolve(src)
-  const key = cacheKey(src)
+  const resolvedSrc = resolveRemoteUrl(src)
+  if (!resolvedSrc.startsWith('http')) return Promise.resolve(resolvedSrc)
+  const key = cacheKey(resolvedSrc)
   const cached = _localPathCache.get(key)
   if (cached) {
     setLocalPathCache(key, cached)
@@ -124,16 +133,16 @@ function resolveLocalPath(src: string): Promise<string> {
   }
   return new Promise((resolve) => {
     uni.downloadFile({
-      url: src,
+      url: resolvedSrc,
       success: (res) => {
         if (res.statusCode === 200 && res.tempFilePath) {
           setLocalPathCache(key, res.tempFilePath)
           resolve(res.tempFilePath)
         } else {
-          resolve(src) // fallback
+          resolve(resolvedSrc) // fallback
         }
       },
-      fail: () => resolve(src),
+      fail: () => resolve(resolvedSrc),
     })
   })
 }
@@ -146,9 +155,9 @@ let _preWarmPromise: Promise<void> | null = null
  * Call this after illustrations are loaded so the first preview is fast.
  */
 export function preWarmLocalPaths(urls: string[]): void {
-  const toResolve = urls.filter(
-    (u) => u && u.startsWith('http') && !_localPathCache.has(cacheKey(u)),
-  )
+  const toResolve = urls
+    .map((u) => (u ? resolveRemoteUrl(u) : ''))
+    .filter((u) => u && u.startsWith('http') && !_localPathCache.has(cacheKey(u)))
   if (toResolve.length === 0) return
   const batchSize = 6
   let chain = Promise.resolve()
