@@ -278,6 +278,12 @@ export async function runAdminCommand(
           return { exitCode: 1, output: `Error: Unknown option "${flag}" for gc-media` }
         }
       }
+      if (deps?.uploadDir === undefined && config.storage.driver !== 'local') {
+        return {
+          exitCode: 1,
+          output: `Error: gc-media only supports the local storage driver (current STORAGE_DRIVER="${config.storage.driver}").`,
+        }
+      }
       const uploadDir = deps?.uploadDir ?? config.uploadDir
       const summary = await collectOrphanedShareableMedia(resolveDb(deps), uploadDir, {
         graceMs: graceHours * 60 * 60 * 1000,

@@ -34,6 +34,7 @@ export type ImageUploadErrorCode =
   | 'INVALID_FORMAT'
   | 'PROCESSING_FAILED'
   | 'MODERATION_BLOCKED'
+  | 'MODERATION_UNAVAILABLE'
   | 'STORAGE_FAILED'
 
 export class ImageUploadError extends Error {
@@ -52,8 +53,6 @@ export interface ProcessAndStoreImageOptions {
   file: Express.Multer.File
   /** Full storage key or builder receiving the normalized filename (e.g. `<hex>.jpg`). */
   storageKey: string | ((fileName: string) => string)
-  /** Optional WeChat openid; when provided, submits non-blocking async image check after storage. */
-  openid?: string
   /** Optional custom message when image format or magic-bytes validation fails. */
   onUnsupportedFormat?: string
 }
@@ -139,6 +138,10 @@ export async function processAndStoreImage(
 
     const imageCheckResult = await checkImageSync(preparedImage.filePath)
     if (!imageCheckResult.pass) {
+      if (imageCheckResult.error) {
+        console.error('[Upload] Image moderation service unavailable:', imageCheckResult)
+        throw new ImageUploadError('MODERATION_UNAVAILABLE', '内容审核服务暂不可用，请稍后重试', 503)
+      }
       console.warn('[Upload] Image rejected by moderation:', imageCheckResult)
       throw new ImageUploadError('MODERATION_BLOCKED', '图片内容不合规，请更换图片', 400)
     }

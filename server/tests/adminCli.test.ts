@@ -283,6 +283,25 @@ describe('Admin CLI runAdminCommand', () => {
     expect((await runAdminCommand(['list-templates', '--status', 'invalid'], { db })).exitCode).toBe(1)
     expect((await runAdminCommand(['list-templates', '--visibility', 'private'], { db })).exitCode).toBe(1)
   })
+
+  it('gc-media rejects non-local storage driver unless uploadDir is explicitly provided', async () => {
+    const db = getDb()
+    const originalDriver = config.storage.driver
+    config.storage.driver = 'oss'
+    try {
+      const rejected = await runAdminCommand(['gc-media'], { db })
+      expect(rejected.exitCode).toBe(1)
+      expect(rejected.output).toContain('local storage driver')
+      expect(rejected.output).toContain('oss')
+
+      // Explicit uploadDir override still works
+      const allowed = await runAdminCommand(['gc-media', '--dry-run'], { db, uploadDir: config.uploadDir })
+      expect(allowed.exitCode).toBe(0)
+      expect(JSON.parse(allowed.output).dryRun).toBe(true)
+    } finally {
+      config.storage.driver = originalDriver
+    }
+  })
 })
 
 describe('retired HTTP routes return 404', () => {

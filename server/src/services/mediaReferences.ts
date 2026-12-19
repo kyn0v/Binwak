@@ -16,11 +16,17 @@ export function extractStorageKey(pathOrUrl: string | null): string {
   return value.startsWith('/uploads/') ? value.slice('/uploads/'.length) : value
 }
 
+export const LEGACY_URL_REFERENCES_SQL = `
+  SELECT image_name AS key FROM cells WHERE image_name GLOB 'http*'
+  UNION ALL SELECT illustration_path AS key FROM cells WHERE illustration_path GLOB 'http*'
+  UNION ALL SELECT image_path AS key FROM template_cells WHERE image_path GLOB 'http*'
+`
+
 /**
  * Checks whether a storage key is referenced by any cell or template cell.
  * Uses indexed exact-match lookups first (O(log N) via idx_cells_image_name,
  * idx_cells_illustration_path, idx_template_cells_image_path) and only falls
- * back to scanning legacy absolute-URL rows (`LIKE 'http%'`).
+ * back to an indexed prefix range scan of legacy absolute-URL rows (`GLOB 'http*'`).
  */
 export function isMediaKeyReferenced(db: Database, key: string): boolean {
   if (!key) return false
@@ -46,11 +52,7 @@ export function isMediaKeyReferenced(db: Database, key: string): boolean {
   if (directHit) return true
 
   // Fallback for legacy rows storing full http(s) URLs (empty in V2)
-  const legacyRows = db.prepare(`
-    SELECT image_name AS key FROM cells WHERE image_name LIKE 'http%'
-    UNION ALL SELECT illustration_path AS key FROM cells WHERE illustration_path LIKE 'http%'
-    UNION ALL SELECT image_path AS key FROM template_cells WHERE image_path LIKE 'http%'
-  `).iterate() as Iterable<{ key: string }>
+  const legacyRows = db.prepare(LEGACY_URL_REFERENCES_SQL).iterate() as Iterable<{ key: string }>
 
   for (const row of legacyRows) {
     const refKey = extractStorageKey(row.key).replace(/^uploads\//, '')
@@ -101,12 +103,16 @@ export interface CollectOrphanedMediaResult {
 const DEFAULT_GC_GRACE_MS = 24 * 60 * 60 * 1000
 const SHAREABLE_PREFIXES = ['illustrations', 'templates'] as const
 
+function isEnoentError(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && 'code' in err && err.code === 'ENOENT'
+}
+
 async function walkFiles(dir: string): Promise<string[]> {
   let entries
   try {
     entries = await fs.readdir(dir, { withFileTypes: true })
-  } catch (err: any) {
-    if (err?.code === 'ENOENT') return []
+  } catch (err: unknown) {
+    if (isEnoentError(err)) return []
     throw err
   }
   const results: string[] = []
@@ -149,9 +155,15 @@ export async function collectOrphanedShareableMedia(
     const rootDir = path.join(uploadDir, prefix)
     const files = await walkFiles(rootDir)
     for (const fullPath of files) {
+      let stat
+      try {
+        stat = await fs.stat(fullPath)
+      } catch (err: unknown) {
+        if (isEnoentError(err)) continue
+        throw err
+      }
       result.scanned++
       const relKey = path.relative(uploadDir, fullPath).split(path.sep).join('/')
-      const stat = await fs.stat(fullPath)
       if (stat.mtimeMs > cutoffMs) {
         result.retainedRecent++
         continue
@@ -161,7 +173,12 @@ export async function collectOrphanedShareableMedia(
         continue
       }
       if (!dryRun) {
-        await fs.unlink(fullPath)
+        try {
+          await fs.unlink(fullPath)
+        } catch (err: unknown) {
+          if (isEnoentError(err)) continue
+          throw err
+        }
       }
       result.deleted++
       result.deletedKeys.push(relKey)

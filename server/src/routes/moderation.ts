@@ -37,6 +37,10 @@ router.post('/check', asyncRoute(async (req: Request, res: Response): Promise<vo
   const result = await checkText(req.user!.openid, trimmed, 2)
 
   if (!result.pass) {
+    if (result.error) {
+      res.status(503).json({ success: false, error: '内容审核服务暂不可用，请稍后重试' })
+      return
+    }
     res.json({
       success: true,
       data: { pass: false, message: '内容含违规信息，请修改' },

@@ -411,6 +411,10 @@ router.post('/', authMiddleware, asyncRoute(async (req: AuthRequest, res: Respon
   const textToCheck = [title.trim(), description || '', ...cellTitles].filter(Boolean).join('\n')
   const modResult = await checkText(req.user!.openid, textToCheck, 3)
   if (!modResult.pass) {
+    if (modResult.error) {
+      res.status(503).json({ success: false, error: '内容审核服务暂不可用，请稍后重试' })
+      return
+    }
     res.status(400).json({ success: false, error: '内容含违规信息，请修改后重试' })
     return
   }

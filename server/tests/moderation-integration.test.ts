@@ -79,6 +79,23 @@ describe('POST /api/templates — text moderation', () => {
     expect(res.body.error).toContain('内容')
   })
 
+  it('returns 503 when moderation service is unavailable', async () => {
+    mockCheckText.mockResolvedValue({
+      pass: false,
+      suggest: 'review' as const,
+      error: 'WeChat API timeout',
+    })
+    const { token } = createTestUser()
+
+    const res = await api()
+      .post('/api/templates')
+      .set('Authorization', authHeader(token))
+      .send(validTemplate)
+
+    expect(res.status).toBe(503)
+    expect(res.body.error).toBe('内容审核服务暂不可用，请稍后重试')
+  })
+
   it('passes openid and scene to checkText', async () => {
     const { token, openid } = createTestUser()
 
@@ -120,6 +137,23 @@ describe('PUT /api/auth/profile — text moderation', () => {
 
     expect(res.status).toBe(400)
     expect(res.body.error).toContain('内容')
+  })
+
+  it('returns 503 on profile update when moderation service is unavailable', async () => {
+    mockCheckText.mockResolvedValue({
+      pass: false,
+      suggest: 'review' as const,
+      error: 'network timeout',
+    })
+    const { token } = createTestUser()
+
+    const res = await api()
+      .put('/api/auth/profile')
+      .set('Authorization', authHeader(token))
+      .send({ nickname: '快乐行者' })
+
+    expect(res.status).toBe(503)
+    expect(res.body.error).toBe('内容审核服务暂不可用，请稍后重试')
   })
 })
 
@@ -168,6 +202,65 @@ describe('PUT /api/boards/:id/cells — text moderation', () => {
     expect(res.status).toBe(400)
     expect(res.body.error).toContain('内容')
   })
+
+  it('returns 503 on cell update when moderation service is unavailable', async () => {
+    const { token } = createTestUser()
+    const boardRes = await createBoardForUser(token)
+    const boardId = boardRes.body.data.id
+
+    mockCheckText.mockResolvedValue({
+      pass: false,
+      suggest: 'review' as const,
+      error: 'network timeout',
+    })
+
+    const cells = [{ position: 0, title: '咖啡店' }]
+    const res = await api()
+      .put(`/api/boards/${boardId}/cells`)
+      .set('Authorization', authHeader(token))
+      .send({ cells })
+
+    expect(res.status).toBe(503)
+    expect(res.body.error).toBe('内容审核服务暂不可用，请稍后重试')
+  })
+})
+
+describe('POST /api/feedback — text moderation', () => {
+  const validFeedback = {
+    type: 'bug',
+    title: '页面偶发白屏',
+    content: '切换页面时偶尔白屏',
+  }
+
+  it('returns 400 when feedback text is blocked by moderation', async () => {
+    mockCheckText.mockResolvedValue({ pass: false, suggest: 'risky' as const, label: 20001 })
+    const { token } = createTestUser()
+
+    const res = await api()
+      .post('/api/feedback')
+      .set('Authorization', authHeader(token))
+      .send(validFeedback)
+
+    expect(res.status).toBe(400)
+    expect(res.body.error).toContain('违规')
+  })
+
+  it('returns 503 when moderation service is unavailable on feedback submission', async () => {
+    mockCheckText.mockResolvedValue({
+      pass: false,
+      suggest: 'review' as const,
+      error: 'network timeout',
+    })
+    const { token } = createTestUser()
+
+    const res = await api()
+      .post('/api/feedback')
+      .set('Authorization', authHeader(token))
+      .send(validFeedback)
+
+    expect(res.status).toBe(503)
+    expect(res.body.error).toBe('内容审核服务暂不可用，请稍后重试')
+  })
 })
 
 // ── /api/moderation/check input validation ──
@@ -213,5 +306,21 @@ describe('POST /api/moderation/check — input validation', () => {
     expect(res.status).toBe(200)
     expect(res.body.data.pass).toBe(true)
     expect(mockCheckText).not.toHaveBeenCalled()
+  })
+
+  it('returns 503 when moderation service is unavailable', async () => {
+    mockCheckText.mockResolvedValue({
+      pass: false,
+      suggest: 'review' as const,
+      error: 'network timeout',
+    })
+    const { token } = createTestUser()
+    const res = await api()
+      .post('/api/moderation/check')
+      .set('Authorization', authHeader(token))
+      .send({ text: 'hello world' })
+    expect(res.status).toBe(503)
+    expect(res.body.success).toBe(false)
+    expect(res.body.error).toBe('内容审核服务暂不可用，请稍后重试')
   })
 })

@@ -5,7 +5,6 @@ import { getDb } from '../db/database'
 import { authMiddleware } from '../middleware/auth'
 import { asyncRoute } from '../middleware/asyncRoute'
 import { getStorage, validateStorageKey } from '../services/storage'
-import { checkImage } from '../services/moderation'
 import {
   ImageUploadError,
   cleanupUploadedFile,
@@ -212,11 +211,6 @@ router.post('/', upload.single('image'), asyncRoute(async (req: Request, res: Re
       }
     }
 
-    // ── Async image moderation (non-blocking) ──
-    checkImage(req.user!.openid, url, 4).catch((err) => {
-      console.warn('[Upload] Image moderation submission failed:', err?.message)
-    })
-
     const response: ApiResponse<UploadResponse> = {
       success: true,
       data: { fileName: key, url },
@@ -253,7 +247,6 @@ router.post('/illustration', upload.single('image'), asyncRoute(async (req: Requ
     const { storageKey, url } = await processAndStoreImage({
       file: req.file,
       storageKey: (fileName) => `illustrations/u${userId}/${crypto.randomUUID()}${path.extname(fileName)}`,
-      openid: req.user!.openid,
     })
 
     res.json({
