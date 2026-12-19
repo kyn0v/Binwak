@@ -19,6 +19,20 @@ export interface ContentCheckResult {
   error?: string
 }
 
+export interface ModerationOptions {
+  /**
+   * When true, API/network failures return `{ pass: false, suggest: 'review' }`
+   * instead of failing open. Defaults to `true` in production when WeChat
+   * credentials are configured, and `false` in dev/test.
+   */
+  failClosed?: boolean
+}
+
+function shouldFailClosed(options?: ModerationOptions): boolean {
+  if (options?.failClosed !== undefined) return options.failClosed
+  return config.nodeEnv === 'production' && Boolean(config.wx.appId && config.wx.secret)
+}
+
 export interface ImageCheckResult {
   submitted: boolean
   traceId?: string
@@ -92,6 +106,7 @@ export async function checkText(
   openid: string,
   content: string,
   scene: number,
+  options?: ModerationOptions,
 ): Promise<ContentCheckResult> {
   // Skip empty content
   if (!content || !content.trim()) {
@@ -101,9 +116,13 @@ export async function checkText(
   try {
     return await _doCheckText(openid, content, scene, true)
   } catch (err: any) {
-    // Graceful degradation: don't block user on API failure
-    console.warn('[Moderation] checkText error (graceful pass):', err?.message)
-    return { pass: true, suggest: 'pass', error: err?.message || 'unknown error' }
+    const errorMessage = err?.message || 'unknown error'
+    if (shouldFailClosed(options)) {
+      console.error('[Moderation] checkText error (fail-closed):', errorMessage)
+      return { pass: false, suggest: 'review', error: errorMessage }
+    }
+    console.warn('[Moderation] checkText error (graceful pass):', errorMessage)
+    return { pass: true, suggest: 'pass', error: errorMessage }
   }
 }
 
@@ -151,6 +170,7 @@ async function _doCheckText(
 
 export async function checkImageSync(
   filePath: string,
+  options?: ModerationOptions,
 ): Promise<ContentCheckResult> {
   try {
     const stat = fs.statSync(filePath)
@@ -162,8 +182,13 @@ export async function checkImageSync(
     }
     return await _doCheckImageSync(filePath, true)
   } catch (err: any) {
-    console.warn('[Moderation] checkImageSync error (graceful pass):', err?.message)
-    return { pass: true, suggest: 'pass', error: err?.message || 'unknown error' }
+    const errorMessage = err?.message || 'unknown error'
+    if (shouldFailClosed(options)) {
+      console.error('[Moderation] checkImageSync error (fail-closed):', errorMessage)
+      return { pass: false, suggest: 'review', error: errorMessage }
+    }
+    console.warn('[Moderation] checkImageSync error (graceful pass):', errorMessage)
+    return { pass: true, suggest: 'pass', error: errorMessage }
   }
 }
 

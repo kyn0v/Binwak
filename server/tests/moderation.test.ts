@@ -191,6 +191,18 @@ describe('checkText', () => {
     expect(result.error).toBeTruthy()
   })
 
+  it('fails closed on network error when failClosed is enabled', async () => {
+    fetchMock.mockResolvedValueOnce({
+      json: async () => ({ access_token: 'tok', expires_in: 7200 }),
+    })
+    fetchMock.mockRejectedValueOnce(new Error('network timeout'))
+
+    const result = await checkText('openid-1', '网络异常', 3, { failClosed: true })
+    expect(result.pass).toBe(false)
+    expect(result.suggest).toBe('review')
+    expect(result.error).toContain('network timeout')
+  })
+
   it('passes for empty content', async () => {
     const result = await checkText('openid-1', '', 3)
     expect(result.pass).toBe(true)
@@ -350,5 +362,17 @@ describe('checkImageSync', () => {
     const result = await checkImageSync('/tmp/test.jpg')
     expect(result.pass).toBe(true)
     expect(result.error).toBeTruthy()
+  })
+
+  it('fails closed on network error when failClosed is enabled', async () => {
+    fetchMock.mockResolvedValueOnce({
+      json: async () => ({ access_token: 'tok', expires_in: 7200 }),
+    })
+    fetchMock.mockRejectedValueOnce(new Error('network error'))
+
+    const result = await checkImageSync('/tmp/test.jpg', { failClosed: true })
+    expect(result.pass).toBe(false)
+    expect(result.suggest).toBe('review')
+    expect(result.error).toContain('network error')
   })
 })
