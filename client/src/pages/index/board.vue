@@ -287,8 +287,22 @@ const { previewImagePath, previewCard, closePreview, previewToSave } = useCanvas
 function toast(title: string, icon: 'none' | 'success' = 'none'): void {
   uni.showToast({ title, icon })
 }
-function notifyQueueFull(): void {
-  toast('待同步队列已满，请先联网同步')
+function notifyEnqueueFailure(reason: 'queue_full' | 'no_active_board' | 'cell_not_found'): void {
+  switch (reason) {
+    case 'queue_full':
+      toast('待同步队列已满，请先联网同步')
+      return
+    case 'no_active_board':
+      toast('当前没有可用卡片，请先创建或选择卡片')
+      return
+    case 'cell_not_found':
+      toast('格子不存在，请刷新后重试')
+      return
+    default: {
+      const _exhaustive: never = reason
+      return _exhaustive
+    }
+  }
 }
 function resolveRenderUrl(url?: string): string {
   if (!url) return ''
@@ -337,7 +351,7 @@ function onCaptureCellPhoto(tempFilePath: string, meta: CheckinMetaPayload): voi
   void withBusy(checkinBusy, async () => {
     try {
       const res = await appStore.boardStore.captureCellPhoto(pos, tempFilePath, meta)
-      if (!res.ok) { notifyQueueFull(); return }
+      if (!res.ok) { notifyEnqueueFailure(res.reason); return }
       checkinPosition.value = null
       showProgressToast(completedCount.value, totalCount.value)
     } catch (err) {
@@ -352,7 +366,7 @@ function onToggleCellTick(meta: CheckinMetaPayload): void {
   const res = appStore.boardStore.updateCell(pos, {
     completed: !selectedCheckinCell.value.completed, note: meta.note, locationName: meta.locationName,
   })
-  if (!res.ok) { notifyQueueFull(); return }
+  if (!res.ok) { notifyEnqueueFailure(res.reason); return }
   checkinPosition.value = null
   showProgressToast(completedCount.value, totalCount.value)
 }
@@ -360,8 +374,9 @@ function onToggleCellTick(meta: CheckinMetaPayload): void {
 function onSaveCellNote(meta: CheckinMetaPayload): void {
   const pos = checkinPosition.value
   if (pos === null || checkinBusy.value) return
-  if (!appStore.boardStore.updateCell(pos, { note: meta.note, locationName: meta.locationName }).ok) {
-    notifyQueueFull()
+  const res = appStore.boardStore.updateCell(pos, { note: meta.note, locationName: meta.locationName })
+  if (!res.ok) {
+    notifyEnqueueFailure(res.reason)
     return
   }
   checkinPosition.value = null
@@ -373,7 +388,7 @@ function onUnmarkCell(): void {
   if (pos === null) return
   void withBusy(checkinBusy, async () => {
     const res = await appStore.boardStore.unmarkCell(pos)
-    if (!res.ok) { notifyQueueFull(); return }
+    if (!res.ok) { notifyEnqueueFailure(res.reason); return }
     checkinPosition.value = null
     toast('已取消打卡')
   })
@@ -381,7 +396,8 @@ function onUnmarkCell(): void {
 
 function onSaveCellTitle(title: string): void {
   if (editPosition.value === null) return
-  if (!appStore.boardStore.updateCell(editPosition.value, { title }).ok) { notifyQueueFull(); return }
+  const res = appStore.boardStore.updateCell(editPosition.value, { title })
+  if (!res.ok) { notifyEnqueueFailure(res.reason); return }
   editPosition.value = null
 }
 
@@ -400,7 +416,8 @@ function onUploadCellArtwork(tempFilePath: string): void {
 
 function onClearCellArtwork(): void {
   if (editPosition.value === null) return
-  if (!appStore.boardStore.updateCell(editPosition.value, { illustrationPath: '' }).ok) { notifyQueueFull(); return }
+  const res = appStore.boardStore.updateCell(editPosition.value, { illustrationPath: '' })
+  if (!res.ok) { notifyEnqueueFailure(res.reason); return }
   toast('已清除配图')
 }
 
@@ -412,7 +429,7 @@ function onFillEmptyCells(): void {
       if (!pack) return
       const { filledCount, failedCount } = appStore.boardStore.fillEmptyCellsFromPreset(pack.id)
       if (filledCount > 0) showMilestone('🎲', `已填充 ${filledCount} 个灵感词`)
-      else if (failedCount > 0) notifyQueueFull()
+      else if (failedCount > 0) notifyEnqueueFailure('queue_full')
       else toast('没有需要填充的空格')
     },
   })
@@ -427,7 +444,10 @@ function onRenameBoard(): void {
     success: (res) => {
       if (!res.confirm) return
       const next = (res.content ?? '').trim().slice(0, TITLE_MAX_LEN)
-      if (next && !appStore.boardStore.updateActiveBoardMeta({ title: next }).ok) notifyQueueFull()
+      if (next) {
+        const updateRes = appStore.boardStore.updateActiveBoardMeta({ title: next })
+        if (!updateRes.ok) notifyEnqueueFailure(updateRes.reason)
+      }
     },
   })
 }

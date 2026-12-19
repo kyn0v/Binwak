@@ -1,3 +1,4 @@
+import { EffectScope } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import type { Board, BoardDetail, Cell, UploadResponse } from '../../shared/types'
 import { PRESET_PACKS } from '../../shared/constants'
@@ -951,5 +952,231 @@ describe('Scenario 10: Preset pack fill, pickInspirationWord, and countBingoLine
     store.updateCell(6, { completed: true })
     // Now: top row (0,1,2), left col (0,3,6), main diag (0,4,8), anti-diag (2,4,6) = 4 lines
     expect(store.bingoLines.value).toBe(4)
+  })
+})
+
+describe('Scenario 11: Permanent 4xx non-blocking & accurate boardStore enqueue error reasons', () => {
+  it('marks permanent 4xx errors as failed without head-of-line blocking subsequent ops', async () => {
+    const harness = createFakePlatform(true)
+    const { api, spies } = createFakeApi([makeBoardDetail({ id: 1, gridSize: 3 })])
+    const outbox = createOutbox({ accountKey: 'acct-4xx', platform: harness.platform })
+
+    outbox.enqueueCellUpdate(1, 0, { title: '违规内容' })
+    outbox.enqueueCellUpdate(1, 1, { title: '正常内容' })
+
+    spies.updateBoardCells.mockRejectedValueOnce(
+      Object.assign(new Error('内容未通过安全审核'), { status: 400 }),
+    )
+
+    const result = await outbox.flush(api)
+    expect(result).toEqual({
+      processed: 1,
+      failed: 1,
+      remaining: 1,
+      stoppedOnAuth: false,
+      stoppedOnOffline: false,
+    })
+
+    const remaining = outbox.list()
+    expect(remaining).toHaveLength(1)
+    expect(remaining[0]?.kind).toBe('cell.update')
+    if (remaining[0]?.kind === 'cell.update') {
+      expect(remaining[0].position).toBe(0)
+      expect(remaining[0].retries).toBe(MAX_OUTBOX_RETRIES)
+      expect(remaining[0].lastError).toContain('内容未通过安全审核')
+    }
+  })
+
+  it('handles cell.uploadPhoto 400 as exhausted (preserving local file & flushing subsequent ops) vs 429 as transient retry', async () => {
+    // 400: permanent client error -> exhausted, keeps local photo file, allows subsequent ops to flush
+    const harness400 = createFakePlatform(true)
+    const { api: api400, spies: spies400 } = createFakeApi([makeBoardDetail({ id: 1, gridSize: 3 })])
+    const outbox400 = createOutbox({ accountKey: 'acct-photo-400', platform: harness400.platform })
+
+    harness400.files.add('saved://photo-400.jpg')
+    await outbox400.enqueuePhotoUpload(1, 0, 'saved://photo-400.jpg')
+    outbox400.enqueueCellUpdate(1, 1, { title: '后续正常词条' })
+
+    spies400.uploadCellPhoto.mockRejectedValueOnce(
+      Object.assign(new Error('图片未通过审核'), { status: 400 }),
+    )
+
+    const res400 = await outbox400.flush(api400)
+    expect(res400).toEqual({
+      processed: 1,
+      failed: 1,
+      remaining: 1,
+      stoppedOnAuth: false,
+      stoppedOnOffline: false,
+    })
+    expect(spies400.updateBoardCells).toHaveBeenCalledTimes(1)
+    expect(harness400.removeFileMock).not.toHaveBeenCalled()
+    expect(harness400.files.has('saved://photo-400.jpg')).toBe(true)
+
+    const remaining400 = outbox400.list()
+    expect(remaining400).toHaveLength(1)
+    expect(remaining400[0]?.kind).toBe('cell.uploadPhoto')
+    expect(remaining400[0]?.retries).toBe(MAX_OUTBOX_RETRIES)
+    expect(remaining400[0]?.lastError).toBe('图片未通过审核')
+
+    // 429: transient rate limit -> increments retries by 1, pauses flush, preserves local file, retries later
+    const harness429 = createFakePlatform(true)
+    const { api: api429, spies: spies429 } = createFakeApi([makeBoardDetail({ id: 1, gridSize: 3 })])
+    const outbox429 = createOutbox({ accountKey: 'acct-photo-429', platform: harness429.platform })
+
+    harness429.files.add('saved://photo-429.jpg')
+    await outbox429.enqueuePhotoUpload(1, 0, 'saved://photo-429.jpg')
+    outbox429.enqueueCellUpdate(1, 1, { title: '排队中的词条' })
+
+    spies429.uploadCellPhoto.mockRejectedValueOnce(
+      Object.assign(new Error('Too Many Requests'), { status: 429 }),
+    )
+
+    const res429 = await outbox429.flush(api429)
+    expect(res429).toEqual({
+      processed: 0,
+      failed: 1,
+      remaining: 2,
+      stoppedOnAuth: false,
+      stoppedOnOffline: false,
+    })
+    expect(spies429.updateBoardCells).not.toHaveBeenCalled()
+    expect(harness429.files.has('saved://photo-429.jpg')).toBe(true)
+    expect(outbox429.list()[0]?.retries).toBe(1)
+    expect(outbox429.list()[0]?.lastError).toBe('Too Many Requests')
+
+    // Succeeds on subsequent flush without needing retryFailed()
+    const recovered429 = await outbox429.flush(api429)
+    expect(recovered429).toEqual({
+      processed: 2,
+      failed: 0,
+      remaining: 0,
+      stoppedOnAuth: false,
+      stoppedOnOffline: false,
+    })
+    expect(harness429.files.has('saved://photo-429.jpg')).toBe(false)
+  })
+
+  it('keeps lastSyncError non-null when an exhausted 4xx op remains after a subsequent edit succeeds', async () => {
+    const harness = createFakePlatform(true)
+    const { api, spies } = createFakeApi([makeBoardDetail({ id: 1, gridSize: 3 })])
+    const store = createBoardStore({
+      accountKey: 'acct-sticky-error',
+      api,
+      platform: harness.platform,
+    })
+    await store.refreshFromServer()
+
+    harness.setOnline(false)
+    store.updateCell(0, { title: '违规内容' })
+    store.updateCell(1, { title: '正常内容-1' })
+
+    spies.updateBoardCells.mockRejectedValueOnce(
+      Object.assign(new Error('内容未通过安全审核'), { status: 400 }),
+    )
+
+    harness.setOnline(true)
+    const firstFlush = await store.flushOutbox()
+    expect(firstFlush).toEqual({
+      processed: 1,
+      failed: 1,
+      remaining: 1,
+      stoppedOnAuth: false,
+      stoppedOnOffline: false,
+    })
+    expect(store.pendingSyncCount.value).toBe(1)
+    expect(store.lastSyncError.value).toBe('内容未通过安全审核')
+
+    // Subsequent valid edit flushes with failed === 0, but exhausted 4xx op still remains
+    harness.setOnline(false)
+    store.updateCell(2, { title: '正常内容-2' })
+    harness.setOnline(true)
+
+    const secondFlush = await store.flushOutbox()
+    expect(secondFlush).toEqual({
+      processed: 1,
+      failed: 0,
+      remaining: 1,
+      stoppedOnAuth: false,
+      stoppedOnOffline: false,
+    })
+    expect(store.pendingSyncCount.value).toBe(1)
+    expect(store.lastSyncError.value).toBe('内容未通过安全审核')
+
+    // Manual retryFailedSync clears the exhausted op & resets lastSyncError once accepted
+    const retryRes = await store.retryFailedSync()
+    expect(retryRes).toEqual({
+      processed: 1,
+      failed: 0,
+      remaining: 0,
+      stoppedOnAuth: false,
+      stoppedOnOffline: false,
+    })
+    expect(store.pendingSyncCount.value).toBe(0)
+    expect(store.lastSyncError.value).toBeNull()
+  })
+
+  it('BoardStore.dispose() stops its detached storeScope cleanly', () => {
+    const harness = createFakePlatform(false)
+    const { api } = createFakeApi([makeBoardDetail({ id: 1, gridSize: 3 })])
+
+    const capturedScopes: EffectScope[] = []
+    const origRun = EffectScope.prototype.run
+    const runSpy = vi.spyOn(EffectScope.prototype, 'run').mockImplementation(function (
+      this: EffectScope,
+      fn,
+    ) {
+      capturedScopes.push(this)
+      return origRun.call(this, fn)
+    })
+
+    try {
+      const store = createBoardStore({
+        accountKey: 'acct-dispose',
+        api,
+        platform: harness.platform,
+      })
+
+      expect(capturedScopes).toHaveLength(1)
+      expect(capturedScopes[0]?.active).toBe(true)
+
+      store.dispose()
+      expect(capturedScopes[0]?.active).toBe(false)
+    } finally {
+      runSpy.mockRestore()
+    }
+  })
+
+  it('returns accurate error reasons instead of queue_full when board or cell is missing', async () => {
+    const harness = createFakePlatform(false)
+    const { api } = createFakeApi([makeBoardDetail({ id: 1, gridSize: 3 })])
+    const store = createBoardStore({
+      accountKey: 'acct-reasons',
+      api,
+      platform: harness.platform,
+    })
+
+    expect(store.updateCell(0, { title: '无卡片' })).toEqual({
+      ok: false,
+      reason: 'no_active_board',
+    })
+    expect(store.updateActiveBoardMeta({ title: '无卡片' })).toEqual({
+      ok: false,
+      reason: 'no_active_board',
+    })
+    expect(await store.unmarkCell(0)).toEqual({
+      ok: false,
+      reason: 'no_active_board',
+    })
+
+    await store.refreshFromServer()
+    expect(store.updateCell(99, { title: '越界格子' })).toEqual({
+      ok: false,
+      reason: 'cell_not_found',
+    })
+    expect(await store.unmarkCell(-1)).toEqual({
+      ok: false,
+      reason: 'cell_not_found',
+    })
   })
 })

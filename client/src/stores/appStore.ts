@@ -181,6 +181,8 @@ function createAppStoreInstance(): InternalAppStoreHandle {
     const nextKey = accountKeyForUser(nextUserId)
     if (nextKey === currentAccountKey) return
     currentAccountKey = nextKey
+    const previousStore = activeStore.value
+    previousStore.dispose()
     activeStore.value = createBoardStore({
       accountKey: nextKey,
       api: syncApi,
@@ -240,6 +242,7 @@ function createAppStoreInstance(): InternalAppStoreHandle {
     flushOutbox: () => activeStore.value.flushOutbox(),
     retryFailedSync: () => activeStore.value.retryFailedSync(),
     syncNow: () => activeStore.value.syncNow(),
+    dispose: () => activeStore.value.dispose(),
   }
 
   const boards = computed<CachedBoard[]>(() => activeStore.value.boards.value)
@@ -574,6 +577,7 @@ function createAppStoreInstance(): InternalAppStoreHandle {
       selectBoard,
     },
     dispose() {
+      activeStore.value.dispose()
       if (unsubscribeNetwork) {
         unsubscribeNetwork()
         unsubscribeNetwork = null

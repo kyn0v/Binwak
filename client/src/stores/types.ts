@@ -102,7 +102,7 @@ export type OutboxOp = CellUpdateOp | CellUploadPhotoOp | CellUnmarkOp | BoardMe
 
 export type OutboxEnqueueResult =
   | { ok: true; op?: OutboxOp; coalesced?: boolean }
-  | { ok: false; reason: 'queue_full' }
+  | { ok: false; reason: 'queue_full' | 'no_active_board' | 'cell_not_found' }
 
 export interface V2SyncApi {
   listBoards(): Promise<Board[]>

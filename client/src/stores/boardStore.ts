@@ -58,6 +58,7 @@ export interface BoardStore {
   flushOutbox(): Promise<FlushResult>
   retryFailedSync(): Promise<FlushResult>
   syncNow(): Promise<FlushResult>
+  dispose(): void
 }
 
 function shuffleWith<T>(items: readonly T[], random: () => number): T[] {
@@ -275,13 +276,13 @@ export function createBoardStore(options: CreateBoardStoreOptions): BoardStore {
     try {
       const result = await outbox.flush(options.api, buildFlushHooks())
       pendingSyncCount.value = outbox.pendingCount()
+      const remainingErr = outbox.list().find((op) => op.lastError)?.lastError ?? null
       if (result.stoppedOnAuth) {
         lastSyncError.value = 'AUTH_REQUIRED'
       } else if (result.failed > 0) {
-        const firstErr = outbox.list().find((op) => op.lastError)?.lastError
-        lastSyncError.value = firstErr ?? 'SYNC_FAILED'
+        lastSyncError.value = remainingErr ?? 'SYNC_FAILED'
       } else {
-        lastSyncError.value = null
+        lastSyncError.value = remainingErr
       }
       return result
     } finally {
@@ -333,10 +334,10 @@ export function createBoardStore(options: CreateBoardStoreOptions): BoardStore {
 
   function updateCell(position: number, patch: CellUpdatePatch): OutboxEnqueueResult {
     const board = getActiveCachedBoard()
-    if (!board) return { ok: false, reason: 'queue_full' }
+    if (!board) return { ok: false, reason: 'no_active_board' }
 
     const cell = findOrCreateCell(board, position)
-    if (!cell) return { ok: false, reason: 'queue_full' }
+    if (!cell) return { ok: false, reason: 'cell_not_found' }
 
     const result = outbox.enqueueCellUpdate(board.id, position, patch)
     if (!result.ok) return result
@@ -366,10 +367,10 @@ export function createBoardStore(options: CreateBoardStoreOptions): BoardStore {
     meta?: { note?: string; locationName?: string },
   ): Promise<OutboxEnqueueResult> {
     const board = getActiveCachedBoard()
-    if (!board) return { ok: false, reason: 'queue_full' }
+    if (!board) return { ok: false, reason: 'no_active_board' }
 
     const cell = findOrCreateCell(board, position)
-    if (!cell) return { ok: false, reason: 'queue_full' }
+    if (!cell) return { ok: false, reason: 'cell_not_found' }
 
     const persistedPath = await platform.media.persistFile(tempFilePath)
     const result = await outbox.enqueuePhotoUpload(board.id, position, persistedPath, meta)
@@ -397,10 +398,10 @@ export function createBoardStore(options: CreateBoardStoreOptions): BoardStore {
 
   async function unmarkCell(position: number): Promise<OutboxEnqueueResult> {
     const board = getActiveCachedBoard()
-    if (!board) return { ok: false, reason: 'queue_full' }
+    if (!board) return { ok: false, reason: 'no_active_board' }
 
     const cell = findOrCreateCell(board, position)
-    if (!cell) return { ok: false, reason: 'queue_full' }
+    if (!cell) return { ok: false, reason: 'cell_not_found' }
 
     const isPendingLocalOnly =
       Boolean(cell.pendingUpload) && !cell.imageName && !cell.imageUrl
@@ -437,7 +438,7 @@ export function createBoardStore(options: CreateBoardStoreOptions): BoardStore {
 
   function updateActiveBoardMeta(patch: BoardMetaPatch): OutboxEnqueueResult {
     const board = getActiveCachedBoard()
-    if (!board) return { ok: false, reason: 'queue_full' }
+    if (!board) return { ok: false, reason: 'no_active_board' }
 
     const result = outbox.enqueueBoardMeta(board.id, patch)
     if (!result.ok) return result
@@ -568,6 +569,10 @@ export function createBoardStore(options: CreateBoardStoreOptions): BoardStore {
     return flushResult
   }
 
+  function dispose(): void {
+    storeScope.stop()
+  }
+
   return {
     boards,
     activeBoardId,
@@ -589,5 +594,6 @@ export function createBoardStore(options: CreateBoardStoreOptions): BoardStore {
     flushOutbox,
     retryFailedSync,
     syncNow,
+    dispose,
   }
 }
