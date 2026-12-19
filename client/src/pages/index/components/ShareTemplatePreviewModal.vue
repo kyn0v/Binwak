@@ -81,6 +81,7 @@ import { useAppStore } from '@/stores'
 
 const props = defineProps<{
   templateId: number | null
+  shareToken?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -120,7 +121,7 @@ async function loadTemplate(): Promise<void> {
   loading.value = true
   errorMessage.value = ''
   try {
-    template.value = await getTemplate(id)
+    template.value = await getTemplate(id, props.shareToken ?? undefined)
   } catch (err) {
     template.value = null
     errorMessage.value = err instanceof Error && err.message ? err.message : '无法加载该分享词卡'
@@ -130,7 +131,7 @@ async function loadTemplate(): Promise<void> {
 }
 
 watch(
-  () => props.templateId,
+  () => [props.templateId, props.shareToken],
   () => {
     void loadTemplate()
   },
@@ -148,7 +149,11 @@ async function onImport(): Promise<void> {
         return
       }
     }
-    const created = await appStore.importSharedTemplate(template.value.id)
+    const created = await appStore.importSharedTemplate(
+      template.value.id,
+      undefined,
+      props.shareToken ?? undefined,
+    )
     emit('imported', created.id, created.title)
   } catch (err) {
     uni.showToast({

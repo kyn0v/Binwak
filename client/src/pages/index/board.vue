@@ -143,6 +143,7 @@
     <ShareTemplatePreviewModal
       class="share-preview-modal-host"
       :template-id="props.shareTemplateId"
+      :share-token="props.shareToken"
       @close="emit('clearshare')"
       @imported="onSharedTemplateImported"
     />
@@ -184,7 +185,8 @@ const props = withDefaults(defineProps<{
   capsuleTop?: number
   capsuleRightRpx?: number
   shareTemplateId?: number | null
-}>(), { capsuleTop: 0, capsuleRightRpx: 24, shareTemplateId: null })
+  shareToken?: string | null
+}>(), { capsuleTop: 0, capsuleRightRpx: 24, shareTemplateId: null, shareToken: null })
 
 const emit = defineEmits<{ clearshare: [] }>()
 

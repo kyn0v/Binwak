@@ -159,6 +159,7 @@ export interface Template {
   cells: Array<{ position: number; title: string; imageUrl?: string; illustrationPath?: string }>
   category?: TemplateCategory
   visibility?: TemplateVisibility
+  shareToken?: string
   isPinned: boolean
   favoriteCount: number
   isFavorite: boolean

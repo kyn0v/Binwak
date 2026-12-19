@@ -67,6 +67,7 @@ export interface MediaAdapter {
 export interface TemplateShareParams {
   templateId: number
   title: string
+  shareToken?: string
   imageUrl?: string
 }
 

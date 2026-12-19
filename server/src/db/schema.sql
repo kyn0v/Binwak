@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS templates (
   grid_size   INTEGER NOT NULL,
   category    TEXT    DEFAULT 'other',
   visibility  TEXT    NOT NULL DEFAULT 'public',
+  share_token TEXT    DEFAULT NULL,
   is_pinned   INTEGER DEFAULT 0,
 
   favorite_count  INTEGER DEFAULT 0,
@@ -88,6 +89,7 @@ CREATE INDEX IF NOT EXISTS idx_templates_pinned   ON templates(is_pinned);
 CREATE INDEX IF NOT EXISTS idx_templates_list     ON templates(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_templates_popular  ON templates(status, use_count DESC);
 CREATE INDEX IF NOT EXISTS idx_templates_plaza_recommend ON templates(status, visibility, is_pinned DESC, favorite_count DESC, use_count DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_templates_share_token ON templates(share_token) WHERE share_token IS NOT NULL;
 
 -- Template favorites table
 CREATE TABLE IF NOT EXISTS template_favorites (

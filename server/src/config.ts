@@ -91,6 +91,16 @@ export const config = {
     repo: process.env.GH_ISSUES_REPO || '',
   },
 
+  features: {
+    // Public template plaza API gate. Defaults to false in dev/prod to stay
+    // aligned with the client's ENABLE_PLAZA flag; defaults to true in test so
+    // plaza unit tests run without extra env setup.
+    enablePlaza:
+      process.env.ENABLE_PLAZA !== undefined
+        ? process.env.ENABLE_PLAZA.trim().toLowerCase() === 'true'
+        : nodeEnv === 'test',
+  },
+
   get uploadDir(): string {
     return storageConfig.localDir
   },

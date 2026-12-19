@@ -46,14 +46,22 @@ export function createTemplateSnapshot(req: CreateTemplateRequest): Promise<Temp
   })
 }
 
-export function getTemplate(templateId: number): Promise<Template> {
-  return requestJson<Template>(`/api/templates/${templateId}`)
+export function getTemplate(templateId: number, shareToken?: string): Promise<Template> {
+  const qs = shareToken ? `?token=${encodeURIComponent(shareToken)}` : ''
+  return requestJson<Template>(`/api/templates/${templateId}${qs}`)
 }
 
-export function useTemplate(templateId: number, title?: string): Promise<BoardDetail> {
+export function useTemplate(
+  templateId: number,
+  title?: string,
+  shareToken?: string,
+): Promise<BoardDetail> {
+  const payload: Record<string, string> = {}
+  if (title !== undefined) payload.title = title
+  if (shareToken) payload.token = shareToken
   return requestJson<BoardDetail>(`/api/templates/${templateId}/use`, {
     method: 'POST',
-    data: title !== undefined ? { title } : undefined,
+    data: Object.keys(payload).length > 0 ? payload : undefined,
   })
 }
 

@@ -69,7 +69,7 @@ export interface AppStore {
   setPolaroidBadge(show: boolean): void
   createNewBoard(options?: CreateNewBoardOptions): Promise<BoardDetail>
   createP2PShareSnapshot(): Promise<P2PShareSnapshotResult>
-  importSharedTemplate(templateId: number, title?: string): Promise<BoardDetail>
+  importSharedTemplate(templateId: number, title?: string, shareToken?: string): Promise<BoardDetail>
   uploadArtworkForCell(position: number, tempFilePath: string): Promise<UploadIllustrationResponse>
   syncNow(): Promise<FlushResult>
   retryFailedSync(): Promise<FlushResult>
@@ -460,6 +460,7 @@ function createAppStoreInstance(): InternalAppStoreHandle {
     const sharePayload = getPlatform().share.buildTemplateSharePayload({
       templateId: template.id,
       title: template.title,
+      shareToken: template.shareToken,
     })
 
     return {
@@ -468,8 +469,12 @@ function createAppStoreInstance(): InternalAppStoreHandle {
     }
   }
 
-  async function importSharedTemplate(templateId: number, title?: string): Promise<BoardDetail> {
-    const created = await useTemplate(templateId, title)
+  async function importSharedTemplate(
+    templateId: number,
+    title?: string,
+    shareToken?: string,
+  ): Promise<BoardDetail> {
+    const created = await useTemplate(templateId, title, shareToken)
     await refreshAndSelectBoard(created.id)
     return created
   }
