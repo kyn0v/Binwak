@@ -14,6 +14,9 @@ vi.mock('../src/services/wechat', () => ({
   code2Session: vi.fn().mockRejectedValue(new Error('invalid appid')),
 }))
 
+import { code2Session } from '../src/services/wechat'
+
+const mockCode2Session = vi.mocked(code2Session)
 const app = createApp()
 let boundServer: BoundTestServer
 
@@ -145,5 +148,57 @@ describe('POST /api/auth/login', () => {
     expect(boardsRes.body.data).toHaveLength(1)
     expect(boardsRes.body.data[0].sourceTemplateId).toBe(systemTemplateId)
     expect(boardsRes.body.data[0].title).toBe('官方新手卡')
+  })
+})
+
+describe('Refresh token rotation, replay detection, and logout', () => {
+  async function loginAs(openid: string) {
+    mockCode2Session.mockResolvedValueOnce({ openid, session_key: 'sk-test' })
+    const res = await boundServer.request()
+      .post('/api/auth/login')
+      .send({ code: `code-${openid}` })
+    expect(res.status).toBe(200)
+    return res.body.data as { token: string; refreshToken: string }
+  }
+
+  it('rotates refresh tokens and revokes the entire family on replay', async () => {
+    const first = await loginAs(`openid-rotate-${Date.now()}`)
+
+    // First refresh succeeds and returns a new refreshToken
+    const secondRes = await boundServer.request()
+      .post('/api/auth/refresh')
+      .send({ refreshToken: first.refreshToken })
+    expect(secondRes.status).toBe(200)
+    expect(secondRes.body.data.token).toBeTruthy()
+    expect(secondRes.body.data.refreshToken).toBeTruthy()
+    expect(secondRes.body.data.refreshToken).not.toBe(first.refreshToken)
+
+    // Replaying the already-rotated first refreshToken is rejected with 401
+    const replayRes = await boundServer.request()
+      .post('/api/auth/refresh')
+      .send({ refreshToken: first.refreshToken })
+    expect(replayRes.status).toBe(401)
+
+    // Replay detection revoked the whole family, so the second refreshToken is now also invalid
+    const revokedRes = await boundServer.request()
+      .post('/api/auth/refresh')
+      .send({ refreshToken: secondRes.body.data.refreshToken })
+    expect(revokedRes.status).toBe(401)
+  })
+
+  it('revokes refresh token on POST /api/auth/logout', async () => {
+    const session = await loginAs(`openid-logout-${Date.now()}`)
+
+    const logoutRes = await boundServer.request()
+      .post('/api/auth/logout')
+      .set('Authorization', authHeader(session.token))
+      .send({ refreshToken: session.refreshToken })
+    expect(logoutRes.status).toBe(200)
+    expect(logoutRes.body.data.revoked).toBeGreaterThanOrEqual(1)
+
+    const refreshRes = await boundServer.request()
+      .post('/api/auth/refresh')
+      .send({ refreshToken: session.refreshToken })
+    expect(refreshRes.status).toBe(401)
   })
 })

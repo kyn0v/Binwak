@@ -1,3 +1,4 @@
+import crypto from 'crypto'
 import { Router, Request, Response } from 'express'
 import jwt from 'jsonwebtoken'
 import { config } from '../config'
@@ -77,19 +78,44 @@ function seedStarterBoard(db: ReturnType<typeof getDb>, userId: number): void {
   )
 }
 
-/** Generate access token + refresh token pair */
-function generateTokens(userId: number, openid: string) {
+function hashRefreshToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex')
+}
+
+/** Generate access token + persisted refresh token pair */
+function generateTokens(
+  db: ReturnType<typeof getDb>,
+  userId: number,
+  openid: string,
+  familyId: string = crypto.randomUUID(),
+) {
   const accessToken = jwt.sign(
     { userId, openid },
     config.jwt.secret,
     { expiresIn: config.jwt.expiresIn, issuer: 'binwak', audience: 'binwak-client' } as jwt.SignOptions,
   )
   const refreshToken = jwt.sign(
-    { userId, openid, type: 'refresh' },
+    { userId, openid, type: 'refresh', jti: crypto.randomUUID(), fid: familyId },
     config.jwt.refreshSecret,
     { expiresIn: config.jwt.refreshExpiresIn, issuer: 'binwak', audience: 'binwak-client' } as jwt.SignOptions,
   )
-  return { accessToken, refreshToken }
+
+  const decoded = jwt.decode(refreshToken) as { exp?: number } | null
+  const expiresAt = decoded?.exp
+    ? new Date(decoded.exp * 1000).toISOString()
+    : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
+  const tokenHash = hashRefreshToken(refreshToken)
+
+  db.prepare(
+    'INSERT INTO refresh_tokens (user_id, family_id, token_hash, expires_at) VALUES (?, ?, ?, ?)',
+  ).run(userId, familyId, tokenHash, expiresAt)
+
+  // Opportunistically clean up expired rows for this user
+  db.prepare(
+    'DELETE FROM refresh_tokens WHERE user_id = ? AND expires_at < ?',
+  ).run(userId, new Date().toISOString())
+
+  return { accessToken, refreshToken, tokenHash, familyId }
 }
 
 /**
@@ -141,7 +167,7 @@ router.post('/login', asyncRoute(async (req: Request, res: Response): Promise<vo
     }
 
     // 3. Issue access token + refresh token
-    const { accessToken, refreshToken } = generateTokens(user.id, user.openid)
+    const { accessToken, refreshToken } = generateTokens(db, user.id, user.openid)
 
     const response: ApiResponse<LoginResponse> = {
       success: true,
@@ -159,13 +185,13 @@ router.post('/login', asyncRoute(async (req: Request, res: Response): Promise<vo
 
 /**
  * POST /api/auth/refresh
- * Exchange refresh token for new token pair
+ * Exchange refresh token for new token pair with stateful rotation & replay detection
  */
 router.post('/refresh', (req: Request, res: Response): void => {
   try {
     const { refreshToken } = req.body as { refreshToken?: string }
 
-    if (!refreshToken) {
+    if (!refreshToken || typeof refreshToken !== 'string') {
       res.status(400).json({ success: false, error: '缺少 refreshToken 参数' } as ApiResponse)
       return
     }
@@ -186,23 +212,66 @@ router.post('/refresh', (req: Request, res: Response): void => {
       return
     }
 
-    // Verify user still exists
     const db = getDb()
-    const user = db.prepare('SELECT id, openid FROM users WHERE id = ?').get(payload.userId) as
-      | { id: number; openid: string }
-      | undefined
+    const tokenHash = hashRefreshToken(refreshToken)
 
-    if (!user) {
-      res.status(401).json({ success: false, error: '用户不存在，请重新登录' } as ApiResponse)
+    type RotateResult =
+      | { outcome: 'ok'; accessToken: string; refreshToken: string }
+      | { outcome: 'unauthorized'; error: string }
+
+    const rotate = db.transaction((): RotateResult => {
+      const stored = db
+        .prepare('SELECT id, user_id, family_id, revoked_at FROM refresh_tokens WHERE token_hash = ?')
+        .get(tokenHash) as
+        | { id: number; user_id: number; family_id: string; revoked_at: string | null }
+        | undefined
+
+      if (!stored) {
+        return { outcome: 'unauthorized', error: 'refresh token 无效或已失效，请重新登录' }
+      }
+
+      if (stored.revoked_at !== null) {
+        // Replay detected: revoke the entire token family immediately
+        db.prepare(
+          'UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE family_id = ? AND revoked_at IS NULL',
+        ).run(stored.family_id)
+        return { outcome: 'unauthorized', error: 'refresh token 已失效，请重新登录' }
+      }
+
+      if (stored.user_id !== payload.userId) {
+        return { outcome: 'unauthorized', error: 'refresh token 与用户不匹配' }
+      }
+
+      const user = db.prepare('SELECT id, openid FROM users WHERE id = ?').get(payload.userId) as
+        | { id: number; openid: string }
+        | undefined
+      if (!user) {
+        return { outcome: 'unauthorized', error: '用户不存在，请重新登录' }
+      }
+
+      const nextTokens = generateTokens(db, user.id, user.openid, stored.family_id)
+      const updated = db
+        .prepare(
+          'UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP, replaced_by_hash = ? WHERE id = ? AND revoked_at IS NULL',
+        )
+        .run(nextTokens.tokenHash, stored.id)
+
+      if (updated.changes === 0) {
+        return { outcome: 'unauthorized', error: 'refresh token 已失效，请重新登录' }
+      }
+
+      return { outcome: 'ok', accessToken: nextTokens.accessToken, refreshToken: nextTokens.refreshToken }
+    })
+
+    const result = rotate()
+    if (result.outcome !== 'ok') {
+      res.status(401).json({ success: false, error: result.error } as ApiResponse)
       return
     }
 
-    // Issue new token pair (refresh token rotation)
-    const tokens = generateTokens(user.id, user.openid)
-
     res.json({
       success: true,
-      data: { token: tokens.accessToken, refreshToken: tokens.refreshToken },
+      data: { token: result.accessToken, refreshToken: result.refreshToken },
     } as ApiResponse)
   } catch (err) {
     console.error('[Auth] Refresh error:', err)
@@ -210,6 +279,50 @@ router.post('/refresh', (req: Request, res: Response): void => {
       success: false,
       error: '刷新 token 失败',
     } as ApiResponse)
+  }
+})
+
+/**
+ * POST /api/auth/logout
+ * Revoke current refresh token family (or all user refresh tokens)
+ */
+router.post('/logout', authMiddleware, (req: AuthRequest, res: Response): void => {
+  try {
+    const db = getDb()
+    const userId = req.user!.userId
+    const { refreshToken, allDevices } = (req.body ?? {}) as {
+      refreshToken?: unknown
+      allDevices?: unknown
+    }
+
+    let revoked = 0
+    if (allDevices !== true && typeof refreshToken === 'string' && refreshToken.trim()) {
+      const tokenHash = hashRefreshToken(refreshToken)
+      const stored = db
+        .prepare('SELECT family_id FROM refresh_tokens WHERE token_hash = ? AND user_id = ?')
+        .get(tokenHash, userId) as { family_id: string } | undefined
+
+      if (stored) {
+        const result = db
+          .prepare(
+            'UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE family_id = ? AND user_id = ? AND revoked_at IS NULL',
+          )
+          .run(stored.family_id, userId)
+        revoked = result.changes
+      }
+    } else {
+      const result = db
+        .prepare(
+          'UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = ? AND revoked_at IS NULL',
+        )
+        .run(userId)
+      revoked = result.changes
+    }
+
+    res.json({ success: true, data: { revoked } } as ApiResponse<{ revoked: number }>)
+  } catch (err) {
+    console.error('[Auth] Logout error:', err)
+    res.status(500).json({ success: false, error: '退出登录失败' } as ApiResponse)
   }
 })
 
