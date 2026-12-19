@@ -338,6 +338,41 @@ describe('auth session, principal binding, and onAuthChange', () => {
       }),
     )
   })
+
+  it('logout sends best-effort POST /api/auth/logout with refreshToken and clears local session even if request fails', async () => {
+    setSessionTokens('tok-logout', 'ref-logout', { userId: 15 })
+    harness.requestMock.mockResolvedValueOnce(okResponse({ revoked: 1 }))
+
+    logout()
+
+    // Local session is cleared synchronously
+    expect(getAccessToken()).toBe('')
+    expect(getRefreshToken()).toBe('')
+    expect(getPrincipal()).toBeNull()
+    expect(harness.requestMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: resolveApiUrl('/api/auth/logout'),
+        method: 'POST',
+        data: { refreshToken: 'ref-logout' },
+        headers: expect.objectContaining({
+          Authorization: 'Bearer tok-logout',
+        }),
+      }),
+    )
+
+    // Network/server failure during logout must never throw and must still clear local session
+    setSessionTokens('tok-offline', 'ref-offline', { userId: 16 })
+    harness.requestMock.mockRejectedValueOnce(new Error('network offline'))
+
+    expect(() => logout()).not.toThrow()
+    expect(getAccessToken()).toBe('')
+    expect(getRefreshToken()).toBe('')
+    expect(getPrincipal()).toBeNull()
+
+    // Flush microtasks to confirm no unhandled promise rejection escapes
+    await Promise.resolve()
+    await Promise.resolve()
+  })
 })
 
 describe('ensureLoggedIn concurrency and fallback behavior', () => {
