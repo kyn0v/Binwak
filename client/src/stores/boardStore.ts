@@ -58,6 +58,7 @@ export interface BoardStore {
   flushOutbox(): Promise<FlushResult>
   retryFailedSync(): Promise<FlushResult>
   syncNow(): Promise<FlushResult>
+  dispose(): void
 }
 
 function shuffleWith<T>(items: readonly T[], random: () => number): T[] {
@@ -275,13 +276,13 @@ export function createBoardStore(options: CreateBoardStoreOptions): BoardStore {
     try {
       const result = await outbox.flush(options.api, buildFlushHooks())
       pendingSyncCount.value = outbox.pendingCount()
+      const remainingErr = outbox.list().find((op) => op.lastError)?.lastError ?? null
       if (result.stoppedOnAuth) {
         lastSyncError.value = 'AUTH_REQUIRED'
       } else if (result.failed > 0) {
-        const firstErr = outbox.list().find((op) => op.lastError)?.lastError
-        lastSyncError.value = firstErr ?? 'SYNC_FAILED'
+        lastSyncError.value = remainingErr ?? 'SYNC_FAILED'
       } else {
-        lastSyncError.value = null
+        lastSyncError.value = remainingErr
       }
       return result
     } finally {
@@ -568,6 +569,10 @@ export function createBoardStore(options: CreateBoardStoreOptions): BoardStore {
     return flushResult
   }
 
+  function dispose(): void {
+    storeScope.stop()
+  }
+
   return {
     boards,
     activeBoardId,
@@ -589,5 +594,6 @@ export function createBoardStore(options: CreateBoardStoreOptions): BoardStore {
     flushOutbox,
     retryFailedSync,
     syncNow,
+    dispose,
   }
 }

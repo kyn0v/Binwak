@@ -166,23 +166,13 @@ function createAppStoreInstance(): InternalAppStoreHandle {
   const storedShowBadge = safeStorageGet<boolean>(STORAGE_KEYS.POLAROID_SHOW_BADGE)
   const showPolaroidBadge = ref<boolean>(storedShowBadge !== false)
 
-  function createScopedBoardStore(accountKey: string): {
-    store: BoardStore
-    scope: ReturnType<typeof effectScope>
-  } {
-    const scope = effectScope(true)
-    const store = scope.run(() =>
-      createBoardStore({
-        accountKey,
-        api: syncApi,
-        platform: getPlatform(),
-      }),
-    )!
-    return { store, scope }
-  }
-
-  let activeStoreHandle = createScopedBoardStore(currentAccountKey)
-  const activeStore = shallowRef<BoardStore>(activeStoreHandle.store)
+  const activeStore = shallowRef<BoardStore>(
+    createBoardStore({
+      accountKey: currentAccountKey,
+      api: syncApi,
+      platform: getPlatform(),
+    }),
+  )
 
   let unsubscribeNetwork: (() => void) | null = null
   let unsubscribeAuth: (() => void) | null = null
@@ -191,9 +181,13 @@ function createAppStoreInstance(): InternalAppStoreHandle {
     const nextKey = accountKeyForUser(nextUserId)
     if (nextKey === currentAccountKey) return
     currentAccountKey = nextKey
-    activeStoreHandle.scope.stop()
-    activeStoreHandle = createScopedBoardStore(nextKey)
-    activeStore.value = activeStoreHandle.store
+    const previousStore = activeStore.value
+    previousStore.dispose()
+    activeStore.value = createBoardStore({
+      accountKey: nextKey,
+      api: syncApi,
+      platform: getPlatform(),
+    })
     activeStore.value.hydrateFromCache()
   }
 
@@ -248,6 +242,7 @@ function createAppStoreInstance(): InternalAppStoreHandle {
     flushOutbox: () => activeStore.value.flushOutbox(),
     retryFailedSync: () => activeStore.value.retryFailedSync(),
     syncNow: () => activeStore.value.syncNow(),
+    dispose: () => activeStore.value.dispose(),
   }
 
   const boards = computed<CachedBoard[]>(() => activeStore.value.boards.value)
@@ -582,7 +577,7 @@ function createAppStoreInstance(): InternalAppStoreHandle {
       selectBoard,
     },
     dispose() {
-      activeStoreHandle.scope.stop()
+      activeStore.value.dispose()
       if (unsubscribeNetwork) {
         unsubscribeNetwork()
         unsubscribeNetwork = null

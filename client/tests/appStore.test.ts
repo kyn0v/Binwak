@@ -1,4 +1,4 @@
-import { effectScope } from 'vue'
+import { EffectScope, effectScope } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
   Board,
@@ -652,5 +652,55 @@ describe('shared/constants: countBingoLines & PRESET_PACKS', () => {
     expect(res.ok).toBe(true)
     expect(store.activeBoard.value?.cells[2]?.completed).toBe(true)
     expect(store.bingoLines.value).toBe(1)
+  })
+
+  it('disposes previous BoardStore storeScope on account switch and on resetAppStore()', async () => {
+    resetAppStore()
+    resetApiClientState()
+    const { platform } = createFakePlatform(false)
+    setPlatform(platform)
+
+    const capturedScopes: EffectScope[] = []
+    const origRun = EffectScope.prototype.run
+    const runSpy = vi.spyOn(EffectScope.prototype, 'run').mockImplementation(function (
+      this: EffectScope,
+      fn,
+    ) {
+      capturedScopes.push(this)
+      return origRun.call(this, fn)
+    })
+
+    try {
+      const store = useAppStore()
+      // 1 outer appStore scope + 1 guest boardStore storeScope (no redundant wrapper scope)
+      expect(capturedScopes).toHaveLength(2)
+      const [appScope, guestBoardScope] = capturedScopes
+      expect(appScope?.active).toBe(true)
+      expect(guestBoardScope?.active).toBe(true)
+
+      await store.bootstrap()
+
+      // Account switch via auth change -> disposes guest boardStore storeScope and creates user-42 storeScope
+      setSessionTokens('access-42', 'refresh-42', { userId: 42 })
+      expect(capturedScopes).toHaveLength(3)
+      const user42BoardScope = capturedScopes[2]
+      expect(guestBoardScope?.active).toBe(false)
+      expect(user42BoardScope?.active).toBe(true)
+      expect(appScope?.active).toBe(true)
+
+      // Logout switches back to guest -> disposes user-42 boardStore storeScope
+      store.logoutAndReset()
+      expect(capturedScopes).toHaveLength(4)
+      const nextGuestBoardScope = capturedScopes[3]
+      expect(user42BoardScope?.active).toBe(false)
+      expect(nextGuestBoardScope?.active).toBe(true)
+
+      // resetAppStore() stops both active boardStore storeScope and outer appStore scope
+      resetAppStore()
+      expect(nextGuestBoardScope?.active).toBe(false)
+      expect(appScope?.active).toBe(false)
+    } finally {
+      runSpy.mockRestore()
+    }
   })
 })
