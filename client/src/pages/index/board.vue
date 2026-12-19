@@ -153,7 +153,6 @@
       :show="showBingo"
       :is-all-done="isAllDone"
       :bingo-line-count="bingoLineCount"
-      :current-published-template-id="null"
       @dismiss="showBingo = false"
       @preview="onBingoExport"
       @share="onBingoExport"
