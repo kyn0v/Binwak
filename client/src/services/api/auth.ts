@@ -126,6 +126,24 @@ export async function updateProfile(data: { nickname?: string }): Promise<Profil
 }
 
 export function logout(): void {
+  const accessToken = getAccessToken()
+  const refreshToken = getRefreshToken()
+
   inflightEnsureLogin = null
+
+  if (accessToken || refreshToken) {
+    try {
+      void requestJson<{ revoked: number }>('/api/auth/logout', {
+        method: 'POST',
+        data: refreshToken ? { refreshToken } : {},
+        auth: Boolean(accessToken),
+        token: accessToken || undefined,
+        skipAuthRetry: true,
+      }).catch(() => {})
+    } catch {
+      // Best-effort server logout must never block or throw
+    }
+  }
+
   clearSession()
 }

@@ -14,8 +14,6 @@ vi.mock('../src/services/wechat', () => ({
   code2Session: vi.fn().mockRejectedValue(new Error('invalid appid')),
 }))
 
-import { code2Session } from '../src/services/wechat'
-
 const mockCode2Session = vi.mocked(code2Session)
 const app = createApp()
 let boundServer: BoundTestServer
@@ -200,5 +198,89 @@ describe('Refresh token rotation, replay detection, and logout', () => {
       .post('/api/auth/refresh')
       .send({ refreshToken: session.refreshToken })
     expect(refreshRes.status).toBe(401)
+  })
+
+  it('trims whitespace around refreshToken on POST /api/auth/logout', async () => {
+    const session = await loginAs(`openid-logout-trim-${Date.now()}`)
+
+    const logoutRes = await boundServer.request()
+      .post('/api/auth/logout')
+      .set('Authorization', authHeader(session.token))
+      .send({ refreshToken: `  ${session.refreshToken}\n` })
+    expect(logoutRes.status).toBe(200)
+    expect(logoutRes.body.data.revoked).toBe(1)
+
+    const refreshRes = await boundServer.request()
+      .post('/api/auth/refresh')
+      .send({ refreshToken: session.refreshToken })
+    expect(refreshRes.status).toBe(401)
+  })
+
+  it('revokes the refresh token family on POST /api/auth/logout even when access token has expired', async () => {
+    const openid = `openid-logout-expired-${Date.now()}`
+    const first = await loginAs(openid)
+
+    // Rotate once so the family has multiple tokens, keeping an active token in the family
+    const rotated = await boundServer.request()
+      .post('/api/auth/refresh')
+      .send({ refreshToken: first.refreshToken })
+    expect(rotated.status).toBe(200)
+    const activeRefreshToken = rotated.body.data.refreshToken as string
+
+    const expiredAccessToken = createExpiredToken(999, openid)
+    const logoutRes = await boundServer.request()
+      .post('/api/auth/logout')
+      .set('Authorization', authHeader(expiredAccessToken))
+      .send({ refreshToken: `  ${activeRefreshToken}  ` })
+    expect(logoutRes.status).toBe(200)
+    expect(logoutRes.body.data.revoked).toBe(1)
+
+    // Refreshing with the revoked token must now fail with 401
+    const refreshAfterLogout = await boundServer.request()
+      .post('/api/auth/refresh')
+      .send({ refreshToken: activeRefreshToken })
+    expect(refreshAfterLogout.status).toBe(401)
+  })
+
+  it('revokes refresh token on POST /api/auth/logout when Authorization header is omitted', async () => {
+    const session = await loginAs(`openid-logout-noauth-${Date.now()}`)
+
+    const logoutRes = await boundServer.request()
+      .post('/api/auth/logout')
+      .send({ refreshToken: session.refreshToken })
+    expect(logoutRes.status).toBe(200)
+    expect(logoutRes.body.data.revoked).toBe(1)
+
+    const refreshRes = await boundServer.request()
+      .post('/api/auth/refresh')
+      .send({ refreshToken: session.refreshToken })
+    expect(refreshRes.status).toBe(401)
+  })
+
+  it('returns 401 on POST /api/auth/logout when neither valid access token nor valid refresh token is provided', async () => {
+    const session = await loginAs(`openid-logout-unauth-${Date.now()}`)
+
+    const noCredsRes = await boundServer.request()
+      .post('/api/auth/logout')
+      .send({})
+    expect(noCredsRes.status).toBe(401)
+
+    const expiredOnlyRes = await boundServer.request()
+      .post('/api/auth/logout')
+      .set('Authorization', authHeader(createExpiredToken()))
+      .send({})
+    expect(expiredOnlyRes.status).toBe(401)
+
+    const invalidRefreshRes = await boundServer.request()
+      .post('/api/auth/logout')
+      .set('Authorization', authHeader(createExpiredToken()))
+      .send({ refreshToken: 'not-a-valid-jwt' })
+    expect(invalidRefreshRes.status).toBe(401)
+
+    // Passing a valid access token as refreshToken without Authorization must also be rejected
+    const wrongTypeRes = await boundServer.request()
+      .post('/api/auth/logout')
+      .send({ refreshToken: session.token })
+    expect(wrongTypeRes.status).toBe(401)
   })
 })

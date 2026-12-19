@@ -6,7 +6,7 @@ import { getDb } from '../db/database'
 import { code2Session } from '../services/wechat'
 import { checkText } from '../services/moderation'
 import { createBoardWithCells } from '../services/boardService'
-import { authMiddleware, AuthRequest } from '../middleware/auth'
+import { authMiddleware, optionalAuth, AuthRequest, JwtPayload } from '../middleware/auth'
 import { asyncRoute } from '../middleware/asyncRoute'
 import type { LoginRequest, LoginResponse, ProfileResponse, UpdateProfileRequest, ApiResponse } from '../../../shared/types'
 
@@ -78,13 +78,29 @@ function seedStarterBoard(db: ReturnType<typeof getDb>, userId: number): void {
   )
 }
 
+interface RefreshTokenPayload extends JwtPayload {
+  type?: unknown
+  jti?: unknown
+  fid?: unknown
+}
+
 function hashRefreshToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex')
 }
 
-/** Generate access token + persisted refresh token pair */
-function generateTokens(
-  db: ReturnType<typeof getDb>,
+function isRefreshTokenPayload(payload: unknown): payload is RefreshTokenPayload & { type: 'refresh' } {
+  if (typeof payload !== 'object' || payload === null) return false
+  const candidate = payload as Record<string, unknown>
+  return (
+    candidate.type === 'refresh' &&
+    typeof candidate.userId === 'number' &&
+    Number.isSafeInteger(candidate.userId) &&
+    candidate.userId > 0 &&
+    typeof candidate.openid === 'string'
+  )
+}
+
+function signTokenPair(
   userId: number,
   openid: string,
   familyId: string = crypto.randomUUID(),
@@ -106,6 +122,16 @@ function generateTokens(
     : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
   const tokenHash = hashRefreshToken(refreshToken)
 
+  return { accessToken, refreshToken, tokenHash, familyId, expiresAt }
+}
+
+function persistRefreshToken(
+  db: ReturnType<typeof getDb>,
+  userId: number,
+  familyId: string,
+  tokenHash: string,
+  expiresAt: string,
+): void {
   db.prepare(
     'INSERT INTO refresh_tokens (user_id, family_id, token_hash, expires_at) VALUES (?, ?, ?, ?)',
   ).run(userId, familyId, tokenHash, expiresAt)
@@ -114,8 +140,18 @@ function generateTokens(
   db.prepare(
     'DELETE FROM refresh_tokens WHERE user_id = ? AND expires_at < ?',
   ).run(userId, new Date().toISOString())
+}
 
-  return { accessToken, refreshToken, tokenHash, familyId }
+/** Generate access token + persisted refresh token pair */
+function generateTokens(
+  db: ReturnType<typeof getDb>,
+  userId: number,
+  openid: string,
+  familyId: string = crypto.randomUUID(),
+) {
+  const tokens = signTokenPair(userId, openid, familyId)
+  persistRefreshToken(db, userId, tokens.familyId, tokens.tokenHash, tokens.expiresAt)
+  return tokens
 }
 
 /**
@@ -196,9 +232,9 @@ router.post('/refresh', (req: Request, res: Response): void => {
       return
     }
 
-    let payload: any
+    let rawPayload: unknown
     try {
-      payload = jwt.verify(refreshToken, config.jwt.refreshSecret, {
+      rawPayload = jwt.verify(refreshToken, config.jwt.refreshSecret, {
         issuer: 'binwak',
         audience: 'binwak-client',
       })
@@ -207,11 +243,12 @@ router.post('/refresh', (req: Request, res: Response): void => {
       return
     }
 
-    if (payload.type !== 'refresh') {
+    if (!isRefreshTokenPayload(rawPayload)) {
       res.status(401).json({ success: false, error: '无效的 token 类型' } as ApiResponse)
       return
     }
 
+    const payload = rawPayload
     const db = getDb()
     const tokenHash = hashRefreshToken(refreshToken)
 
@@ -249,7 +286,7 @@ router.post('/refresh', (req: Request, res: Response): void => {
         return { outcome: 'unauthorized', error: '用户不存在，请重新登录' }
       }
 
-      const nextTokens = generateTokens(db, user.id, user.openid, stored.family_id)
+      const nextTokens = signTokenPair(user.id, user.openid, stored.family_id)
       const updated = db
         .prepare(
           'UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP, replaced_by_hash = ? WHERE id = ? AND revoked_at IS NULL',
@@ -260,10 +297,12 @@ router.post('/refresh', (req: Request, res: Response): void => {
         return { outcome: 'unauthorized', error: 'refresh token 已失效，请重新登录' }
       }
 
+      persistRefreshToken(db, user.id, nextTokens.familyId, nextTokens.tokenHash, nextTokens.expiresAt)
+
       return { outcome: 'ok', accessToken: nextTokens.accessToken, refreshToken: nextTokens.refreshToken }
     })
 
-    const result = rotate()
+    const result = rotate.immediate()
     if (result.outcome !== 'ok') {
       res.status(401).json({ success: false, error: result.error } as ApiResponse)
       return
@@ -284,42 +323,99 @@ router.post('/refresh', (req: Request, res: Response): void => {
 
 /**
  * POST /api/auth/logout
- * Revoke current refresh token family (or all user refresh tokens)
+ * Revoke current refresh token family (or all user refresh tokens).
+ * Accepts either a valid Bearer access token or a valid refreshToken in body
+ * (so logout still revokes server-side sessions when the access token has expired).
  */
-router.post('/logout', authMiddleware, (req: AuthRequest, res: Response): void => {
+router.post('/logout', optionalAuth, (req: AuthRequest, res: Response): void => {
   try {
     const db = getDb()
-    const userId = req.user!.userId
     const { refreshToken, allDevices } = (req.body ?? {}) as {
       refreshToken?: unknown
       allDevices?: unknown
     }
+    const trimmedRefreshToken = typeof refreshToken === 'string' ? refreshToken.trim() : ''
 
-    let revoked = 0
-    if (allDevices !== true && typeof refreshToken === 'string' && refreshToken.trim()) {
-      const tokenHash = hashRefreshToken(refreshToken)
-      const stored = db
-        .prepare('SELECT family_id FROM refresh_tokens WHERE token_hash = ? AND user_id = ?')
-        .get(tokenHash, userId) as { family_id: string } | undefined
+    let authenticatedByAccessToken = false
+    let userId: number
 
-      if (stored) {
+    if (req.user) {
+      authenticatedByAccessToken = true
+      userId = req.user.userId
+    } else {
+      if (!trimmedRefreshToken) {
+        res.status(401).json({ success: false, error: '未提供有效的认证凭据' } as ApiResponse)
+        return
+      }
+
+      let verifiedRefresh: unknown
+      try {
+        verifiedRefresh = jwt.verify(trimmedRefreshToken, config.jwt.refreshSecret, {
+          issuer: 'binwak',
+          audience: 'binwak-client',
+        })
+      } catch {
+        res.status(401).json({ success: false, error: '未提供有效的认证凭据' } as ApiResponse)
+        return
+      }
+
+      if (!isRefreshTokenPayload(verifiedRefresh)) {
+        res.status(401).json({ success: false, error: '未提供有效的认证凭据' } as ApiResponse)
+        return
+      }
+
+      userId = verifiedRefresh.userId
+    }
+
+    type LogoutOutcome =
+      | { outcome: 'ok'; revoked: number }
+      | { outcome: 'unauthorized'; error: string }
+
+    const revokeTx = db.transaction((): LogoutOutcome => {
+      if (allDevices !== true && trimmedRefreshToken) {
+        const tokenHash = hashRefreshToken(trimmedRefreshToken)
+        const stored = db
+          .prepare('SELECT family_id FROM refresh_tokens WHERE token_hash = ? AND user_id = ?')
+          .get(tokenHash, userId) as { family_id: string } | undefined
+
+        if (!stored) {
+          return { outcome: 'ok', revoked: 0 }
+        }
+
         const result = db
           .prepare(
             'UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE family_id = ? AND user_id = ? AND revoked_at IS NULL',
           )
           .run(stored.family_id, userId)
-        revoked = result.changes
+        return { outcome: 'ok', revoked: result.changes }
       }
-    } else {
+
+      if (!authenticatedByAccessToken) {
+        const tokenHash = hashRefreshToken(trimmedRefreshToken)
+        const stored = db
+          .prepare('SELECT revoked_at FROM refresh_tokens WHERE token_hash = ? AND user_id = ?')
+          .get(tokenHash, userId) as { revoked_at: string | null } | undefined
+
+        if (!stored || stored.revoked_at !== null) {
+          return { outcome: 'unauthorized', error: 'refresh token 已失效，请重新登录' }
+        }
+      }
+
       const result = db
         .prepare(
           'UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = ? AND revoked_at IS NULL',
         )
         .run(userId)
-      revoked = result.changes
+      return { outcome: 'ok', revoked: result.changes }
+    })
+
+    const outcome = revokeTx.immediate()
+    if (outcome.outcome !== 'ok') {
+      res.status(401).json({ success: false, error: outcome.error } as ApiResponse)
+      return
     }
 
-    res.json({ success: true, data: { revoked } } as ApiResponse<{ revoked: number }>)
+    res.json({ success: true, data: { revoked: outcome.revoked } } as ApiResponse<{ revoked: number }>)
   } catch (err) {
     console.error('[Auth] Logout error:', err)
     res.status(500).json({ success: false, error: '退出登录失败' } as ApiResponse)

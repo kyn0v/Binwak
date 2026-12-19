@@ -193,7 +193,16 @@ describe('migration runner', () => {
       '0002_v2_columns',
       '0003_drop_legacy_tables',
       '0004_template_share_token',
+      '0005_refresh_tokens',
     ])
+    expect(tables(db)).toContain('refresh_tokens')
+    expect(indexes(db)).toEqual(
+      expect.arrayContaining([
+        'idx_refresh_tokens_user',
+        'idx_refresh_tokens_family',
+        'idx_refresh_tokens_expires',
+      ]),
+    )
     expect(tables(db)).not.toContain('illustrations')
     expect(tables(db)).not.toContain('word_banks')
     expect(tables(db)).not.toContain('webhooks')
@@ -211,6 +220,7 @@ describe('migration runner', () => {
       '0002_v2_columns',
       '0003_drop_legacy_tables',
       '0004_template_share_token',
+      '0005_refresh_tokens',
     ])
     db.close()
   })
@@ -231,11 +241,12 @@ describe('migration runner', () => {
       '0002_v2_columns',
       '0003_drop_legacy_tables',
       '0004_template_share_token',
+      '0005_refresh_tokens',
     ])
     db.close()
   })
 
-  it('baselines a fresh schema.sql DB for 0001, 0002, and 0004 and runs 0003 idempotently', () => {
+  it('baselines a fresh schema.sql DB for 0001, 0002, and 0004 and runs 0003 and 0005 idempotently', () => {
     const db = new Database(':memory:')
     const schema = fs.readFileSync(path.resolve(__dirname, '../src/db/schema.sql'), 'utf-8')
     db.exec(schema)
@@ -249,7 +260,16 @@ describe('migration runner', () => {
       '0002_v2_columns',
       '0003_drop_legacy_tables',
       '0004_template_share_token',
+      '0005_refresh_tokens',
     ])
+    expect(tables(db)).toContain('refresh_tokens')
+    expect(indexes(db)).toEqual(
+      expect.arrayContaining([
+        'idx_refresh_tokens_user',
+        'idx_refresh_tokens_family',
+        'idx_refresh_tokens_expires',
+      ]),
+    )
     expect(tables(db)).not.toContain('word_banks')
     expect(tables(db)).not.toContain('illustrations')
     expect(tables(db)).not.toContain('webhooks')
@@ -326,6 +346,7 @@ describe('migration runner', () => {
       '0002_v2_columns',
       '0003_drop_legacy_tables',
       '0004_template_share_token',
+      '0005_refresh_tokens',
     ])
     db.close()
   })
@@ -382,7 +403,66 @@ describe('migration runner', () => {
       '0002_v2_columns',
       '0003_drop_legacy_tables',
       '0004_template_share_token',
+      '0005_refresh_tokens',
     ])
+    db.close()
+  })
+
+  it('applies 0005_refresh_tokens on upgrade: creates refresh_tokens table and indexes idempotently', () => {
+    const db = new Database(':memory:')
+    db.pragma('foreign_keys = ON')
+    db.exec(createV1SchemaSql())
+    // Simulate a DB already upgraded through 0004 (no refresh_tokens table yet)
+    db.exec('ALTER TABLE boards ADD COLUMN source_template_id INTEGER DEFAULT NULL REFERENCES templates(id) ON DELETE SET NULL')
+    db.exec("ALTER TABLE cells ADD COLUMN note TEXT NOT NULL DEFAULT ''")
+    db.exec("ALTER TABLE cells ADD COLUMN location_name TEXT NOT NULL DEFAULT ''")
+    db.exec("ALTER TABLE templates ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public'")
+    db.exec('ALTER TABLE templates ADD COLUMN share_token TEXT DEFAULT NULL')
+    db.exec('DROP TABLE word_banks')
+    db.exec('DROP TABLE illustrations')
+    db.exec(`
+      CREATE TABLE schema_migrations (
+        version TEXT PRIMARY KEY,
+        applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )
+    `)
+    db.prepare(
+      "INSERT INTO schema_migrations (version) VALUES ('0001_add_user_and_template_columns'), ('0002_v2_columns'), ('0003_drop_legacy_tables'), ('0004_template_share_token')",
+    ).run()
+
+    expect(tables(db)).not.toContain('refresh_tokens')
+
+    runMigrations(db)
+    expect(() => runMigrations(db)).not.toThrow()
+
+    expect(tables(db)).toContain('refresh_tokens')
+    expect(columns(db, 'refresh_tokens')).toEqual([
+      'id',
+      'user_id',
+      'family_id',
+      'token_hash',
+      'expires_at',
+      'revoked_at',
+      'replaced_by_hash',
+      'created_at',
+    ])
+    expect(indexes(db)).toEqual(
+      expect.arrayContaining([
+        'idx_refresh_tokens_user',
+        'idx_refresh_tokens_family',
+        'idx_refresh_tokens_expires',
+      ]),
+    )
+
+    const applied = db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as { version: string }[]
+    expect(applied.map((r) => r.version)).toEqual([
+      '0001_add_user_and_template_columns',
+      '0002_v2_columns',
+      '0003_drop_legacy_tables',
+      '0004_template_share_token',
+      '0005_refresh_tokens',
+    ])
+    expect(db.pragma('foreign_key_check')).toEqual([])
     db.close()
   })
 
