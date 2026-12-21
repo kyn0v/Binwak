@@ -1,6 +1,6 @@
 <template>
   <view class="main-container">
-    <view v-if="pageReady" class="tab-content" :style="{ paddingBottom: tabbarHeight + 'px' }">
+    <view v-if="pageReady" class="tab-content">
       <view v-show="currentTab === 'index'" class="tab-pane tab-pane-noscroll">
         <IndexTab
           ref="indexRef"
@@ -25,7 +25,7 @@
     <canvas type="2d" id="cropCanvas" class="offscreen-canvas"></canvas>
     <canvas type="2d" id="polaroidCanvas" class="offscreen-canvas"></canvas>
 
-    <!-- Persistent TabBar — fixed to bottom, never affected by page scroll -->
+    <!-- Persistent TabBar — flex-pinned to bottom so no pixel-rounding seam can appear -->
     <view v-if="onboarded" class="custom-tabbar" :style="{ paddingBottom: safeAreaBottom + 'px' }">
       <view class="tabbar-inner">
         <view
@@ -59,7 +59,6 @@ import { STORAGE_KEYS } from '@/config/storageKeys'
 import { getPlatform, type TemplateSharePayload } from '@/platform'
 import {
   capsuleRightRpx as calcCapsuleRightRpx,
-  tabbarHeight as calcTabbarHeight,
   tabWidths,
 } from '@/utils/layout'
 import WelcomeOverlay from '@/components/WelcomeOverlay.vue'
@@ -120,7 +119,6 @@ const pendingShareToken = ref<string | null>(null)
 const safeAreaBottom = ref(0)
 const capsuleTop = ref(0)
 const capsuleRightRpx = ref(24)
-const tabbarHeight = ref(120)
 const activeWidth = ref(0)
 const normalWidth = ref(0)
 
@@ -195,13 +193,11 @@ onMounted(() => {
     capsuleTop.value = menuBtn.top
     capsuleRightRpx.value = calcCapsuleRightRpx(windowInfo.windowWidth, menuBtn)
     safeAreaBottom.value = windowInfo.safeAreaInsets?.bottom || 0
-    tabbarHeight.value = calcTabbarHeight(windowInfo.windowWidth, safeAreaBottom.value)
     const widths = tabWidths(windowInfo.windowWidth, tabs.length)
     normalWidth.value = widths.normalWidth
     activeWidth.value = widths.activeWidth
   } catch {
     safeAreaBottom.value = 0
-    tabbarHeight.value = 120
     capsuleRightRpx.value = 24
     const widths = tabWidths(375, tabs.length)
     normalWidth.value = widths.normalWidth
@@ -227,6 +223,7 @@ onMounted(() => {
 
 .tab-content {
   flex: 1;
+  min-height: 0;
   overflow: hidden;
   box-sizing: border-box;
 }
@@ -251,12 +248,9 @@ onMounted(() => {
 
 /* ── Persistent TabBar ── */
 .custom-tabbar {
-  position: fixed;
-  bottom: 0;
-  left: 0;
-  right: 0;
+  flex-shrink: 0;
   background: #ffffff;
-  border-top: 1rpx solid #f0ede8;
+  border-top: 1rpx solid rgba(0, 0, 0, 0.06);
   z-index: 999;
 }
 
