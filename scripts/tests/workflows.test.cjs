@@ -157,6 +157,7 @@ for (const installStatus of [0, 47]) {
       } }
       exports.upload = async options => {
         if (options.desc !== 'CI #42 abcdefg - fixture') throw new Error('unexpected upload description')
+        if (options.robot !== 1) throw new Error('unexpected robot id: ' + options.robot)
         console.log('fixture upload only')
         return { subPackageInfo: [] }
       }
@@ -164,10 +165,16 @@ for (const installStatus of [0, 47]) {
     const nodePathLine = fs.readFileSync(env.GITHUB_ENV, 'utf8').trim()
     assert.equal(nodePathLine, `NODE_PATH=${env.RUNNER_TEMP}/wechat-upload/node_modules`)
     const upload = spawnSync('/bin/bash', ['-euc', runBlock(workflow, 'Upload to WeChat')], {
-      cwd: dir, env: { ...env, NODE_PATH: nodePathLine.slice('NODE_PATH='.length) }, encoding: 'utf8', timeout: 10000,
+      cwd: dir, env: { ...env, WX_ROBOT: '1', NODE_PATH: nodePathLine.slice('NODE_PATH='.length) }, encoding: 'utf8', timeout: 10000,
     })
     assert.equal(upload.status, 0, upload.stdout + upload.stderr)
     assert.match(upload.stdout, /fixture upload only/)
+    assert.match(workflow, /WX_ROBOT:\s*"1"/)
+    const badRobot = spawnSync('/bin/bash', ['-euc', runBlock(workflow, 'Upload to WeChat')], {
+      cwd: dir, env: { ...env, WX_ROBOT: '99', NODE_PATH: nodePathLine.slice('NODE_PATH='.length) }, encoding: 'utf8', timeout: 10000,
+    })
+    assert.notEqual(badRobot.status, 0)
+    assert.match(badRobot.stderr, /Invalid WX_ROBOT/)
     assert.equal(fs.readFileSync(path.join(client, 'package-lock.json'), 'utf8'), originalLock)
   })
 }

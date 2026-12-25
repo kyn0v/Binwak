@@ -434,3 +434,62 @@ for (const config of ['deploy/nginx-ip.conf', 'deploy/nginx-https.conf']) {
     for (const request of ['/api/boards', '/uploads/api/admin.png']) assert.equal(rule.test(request), false, request)
   })
 }
+
+test('release performs verified pre-release SQLite WAL backup, prunes old backups, and prints post-release stats', (t) => {
+  const f = releaseFixture(t)
+  const dbPath = path.join(f.dir, 'app/data/bingo.db')
+  fs.unlinkSync(dbPath)
+  const db = new Database(dbPath)
+  db.pragma('journal_mode = WAL')
+  db.exec('CREATE TABLE items (name TEXT); INSERT INTO items VALUES (\'committed-wal-row\')')
+  db.close()
+
+  // Link real better-sqlite3 into app/node_modules so release.sh runs the actual backup path
+  fs.mkdirSync(path.join(f.dir, 'app/node_modules'), { recursive: true })
+  fs.symlinkSync(path.join(root, 'server/node_modules/better-sqlite3'), path.join(f.dir, 'app/node_modules/better-sqlite3'))
+
+  // Seed 2 older backups to verify DB_BACKUP_KEEP=2 prunes the oldest
+  const backupDir = path.join(f.dir, 'db-backups')
+  fs.mkdirSync(backupDir, { recursive: true })
+  const oldest = path.join(backupDir, 'bingo-20260101-000000-1.db')
+  const middle = path.join(backupDir, 'bingo-20260102-000000-2.db')
+  fs.writeFileSync(oldest, 'old1')
+  fs.writeFileSync(middle, 'old2')
+  fs.utimesSync(oldest, new Date('2026-01-01T00:00:00Z'), new Date('2026-01-01T00:00:00Z'))
+  fs.utimesSync(middle, new Date('2026-01-02T00:00:00Z'), new Date('2026-01-02T00:00:00Z'))
+
+  // Stage a stub post-release admin CLI inside incoming dist
+  f.write('app/.incoming/dist/server/src/cli/admin.js', 'console.log(JSON.stringify({ users: 42, boards: 99 }))\n')
+
+  const result = f.run('deploy/release.sh', [], { DB_BACKUP_KEEP: '2' })
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  assert.match(result.stdout, /DEPLOY_OK: release healthy/)
+  assert.match(result.stdout, /Post-release stats:/)
+  assert.match(result.stdout, /"users":42/)
+
+  const remaining = fs.readdirSync(backupDir).filter(name => /^bingo-.*\.db$/.test(name)).sort()
+  assert.equal(remaining.length, 2, `expected 2 backups after pruning, got ${remaining.join(', ')}`)
+  assert.equal(fs.existsSync(oldest), false, 'oldest backup must be pruned')
+
+  const freshName = remaining.find(name => name !== 'bingo-20260102-000000-2.db')
+  assert.ok(freshName, 'expected new pre-release backup file')
+  const verifyDb = new Database(path.join(backupDir, freshName), { readonly: true, fileMustExist: true })
+  try {
+    assert.deepEqual(verifyDb.prepare('SELECT name FROM items').all(), [{ name: 'committed-wal-row' }])
+  } finally {
+    verifyDb.close()
+  }
+})
+
+test('release aborts before mutating live files when pre-release SQLite backup fails', (t) => {
+  const f = releaseFixture(t)
+  // app/data/bingo.db contains non-SQLite text ('untouched data'), so real better-sqlite3 backup will fail
+  fs.mkdirSync(path.join(f.dir, 'app/node_modules'), { recursive: true })
+  fs.symlinkSync(path.join(root, 'server/node_modules/better-sqlite3'), path.join(f.dir, 'app/node_modules/better-sqlite3'))
+
+  const result = f.run('deploy/release.sh')
+  assert.equal(result.status, 1, result.stdout + result.stderr)
+  assert.match(result.stdout, /pre-release SQLite backup failed; live files unchanged/)
+  assert.equal(fs.readFileSync(path.join(f.dir, 'app/dist/version'), 'utf8'), 'old')
+  assert.doesNotMatch(f.trace(), /rsync |npm |pm2 |curl /)
+})
