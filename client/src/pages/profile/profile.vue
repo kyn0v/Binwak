@@ -76,6 +76,13 @@
       </view>
     </view>
 
+    <!-- WeChat native "喜欢开发者" reward component (base library >= 3.17.5; single instance app-wide) -->
+    <!-- #ifdef MP-WEIXIN -->
+    <view v-if="showReward" class="reward-section">
+      <reward theme="white" :width="94" />
+    </view>
+    <!-- #endif -->
+
     <!-- Bottom version number -->
     <view class="footer">
       <text class="version">Binwak v1.0.0</text>
@@ -121,10 +128,13 @@ import {
 import { getPlatform } from '@/platform'
 import { STORAGE_KEYS } from '@/config/storageKeys'
 import { ENABLE_PLAZA } from '@/config/features'
+import { supportsRewardComponent } from '@/utils/wechatCompat'
 
 const props = withDefaults(defineProps<{ capsuleTop?: number }>(), { capsuleTop: 0 })
 
 const NICKNAME_KEY = STORAGE_KEYS.NICKNAME
+
+const showReward = ref(supportsRewardComponent())
 
 const nickname = ref('')
 const displayName = computed(() => nickname.value || 'Bingo 玩家')
@@ -455,6 +465,14 @@ onUnmounted(() => {
 .menu-arrow {
   font-size: 28rpx;
   color: #ccc;
+}
+
+/* Reward section (WeChat >= 3.17.5) */
+.reward-section {
+  width: 100%;
+  margin-top: 28rpx;
+  display: flex;
+  justify-content: center;
 }
 
 /* Footer */

@@ -34,7 +34,10 @@
             "minified" : true
         },
         "usingComponents" : true,
-        "lazyCodeLoading" : "requiredComponents"
+        "lazyCodeLoading" : "requiredComponents",
+        "nativeTags" : [
+            "reward"
+        ]
     },
     "mp-alipay" : {
         "usingComponents" : true
